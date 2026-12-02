@@ -617,6 +617,9 @@ function screenshotUploader(f) {
   if (iSubmittedResult(f)) {
     return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">WAITING ON OPPONENT</div><div class="mt-1 text-xs text-muted">Waiting for ${esc(isHomePlayer(f) ? f.awayName : f.homeName) || "the other player"} to verify these stats. After that an admin approves them onto the table.</div></div>`;
   }
+  if (state.leagueNotice?.active) {
+    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">HOLIDAY PAUSE</div><p class="official-notice-inline mt-1 text-xs">${esc(holidayPauseLine())}</p></div>`;
+  }
   if (!scheduleUnlocked(f)) {
     return `<div class="text-left sm:text-right space-y-1">
       <div class="text-xs font-bold tracking-widest text-muted">${f.scheduleStatus === "proposed" ? "WAITING FOR VISITOR TO ACCEPT" : "WAITING FOR HOME TO PROPOSE"}</div>
@@ -647,7 +650,16 @@ function screenshotUploader(f) {
     <button class="btn-gold w-full" ${ready ? "" : "disabled"}>${ready ? "SUBMIT RESULT" : "CHOOSE BOTH PHOTOS TO SUBMIT"}</button>
   </form>`;
 }
+function holidayPauseLine() {
+  const notice = state.leagueNotice;
+  if (!notice?.active) return "";
+  const line = Array.isArray(notice.paragraphs) ? notice.paragraphs[0] : "";
+  return line || "League matches are paused for the holidays. Play resumes January 4, 2027.";
+}
 function scheduleActions(f) {
+  if (state.leagueNotice?.active) {
+    return `<p class="official-notice-inline mt-3 text-sm">${esc(holidayPauseLine())}</p>`;
+  }
   if (isByeFixture(f)) return "";
   if (!inThisMatch(f) || f.status === "played" || f.hasBothScreenshots || f.status === "submitted" || f.status === "pending_verify") return "";
   const home = isHomePlayer(f);
@@ -1216,6 +1228,7 @@ function layout(inner, { arena = false, home = false } = {}) {
           </div>
         </div>
       </nav>
+      ${officialNoticeBanner()}
       <div class="${arena ? "arena-bg min-h-[calc(100vh-3.5rem)]" : ""}">${inner}</div>
       ${chatPopup()}
     </div>`;
@@ -1317,6 +1330,22 @@ function applyNewsToolbar(textarea, kind, extra) {
   textarea.setSelectionRange(next.start, next.end);
   refreshNewsPreview(textarea.closest("form"));
 }
+function officialNoticeBanner() {
+  const notice = state.leagueNotice;
+  const paragraphs = Array.isArray(notice?.paragraphs) ? notice.paragraphs.filter((line) => String(line || "").trim()) : [];
+  if (!notice?.title || !paragraphs.length) return "";
+  const body = paragraphs
+    .map((line, index) => {
+      const tone = index === paragraphs.length - 1 ? "official-notice-signoff" : index === 0 ? "official-notice-ruling" : "official-notice-wish";
+      return `<p class="${tone}">${esc(line)}</p>`;
+    })
+    .join("");
+  return `<aside class="official-notice" role="note" aria-label="${esc(notice.kicker || "Official notice")}">
+      <p class="official-notice-kicker"><span aria-hidden="true">✦ </span>${esc(notice.kicker || "Official notice")}<span aria-hidden="true"> ✦</span></p>
+      <h2 class="official-notice-title">${esc(notice.title)}</h2>
+      ${body}
+    </aside>`;
+}
 function newsCard(item, { canDelete = false, compact = false } = {}) {
   const fresh = newsTabShouldGlow([item]);
   const deleteBtn = canDelete
@@ -1340,6 +1369,14 @@ async function loadTournamentBubble() {
   }
 }
 
+async function loadLeagueNotice() {
+  try {
+    const d = await api("/api/content");
+    state.leagueNotice = d.notice?.title ? d.notice : null;
+  } catch {
+    state.leagueNotice = state.leagueNotice || null;
+  }
+}
 async function loadNewsMeta() {
   try {
     const d = await api("/api/announcements");
@@ -4824,6 +4861,7 @@ async function render() {
       return;
     }
     await loadNavTree();
+    await loadLeagueNotice();
     await loadNewsMeta();
     await loadTournamentBubble();
     await loadChatNotices();

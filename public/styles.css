@@ -1363,6 +1363,52 @@ input, select, textarea {
   font-size: 0.75rem;
   color: #999999;
 }
+.official-notice {
+  position: relative;
+  border-top: 3px solid #e8b425;
+  border-bottom: 1px solid rgba(232, 180, 37, 0.38);
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(232, 180, 37, 0.2), transparent 46%),
+    radial-gradient(ellipse at 100% 120%, rgba(140, 28, 36, 0.28), transparent 42%),
+    linear-gradient(180deg, #1a140e 0%, #100e0c 100%);
+  padding: 1.15rem 1.15rem 1.35rem;
+  text-align: center;
+}
+.official-notice-kicker {
+  margin: 0;
+  color: #e8b425;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.official-notice-title {
+  margin: 0.4rem 0 0;
+  font-size: clamp(1.35rem, 4.2vw, 1.9rem);
+  font-weight: 800;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.official-notice p {
+  margin: 0.55rem auto 0;
+  max-width: 40rem;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+.official-notice-ruling {
+  color: rgba(255, 255, 255, 0.92);
+}
+.official-notice-wish {
+  color: #f6e2a8;
+}
+.official-notice-signoff {
+  margin-top: 0.7rem;
+  color: #e8b425;
+  font-weight: 700;
+}
+.official-notice-inline {
+  color: #f3d78a;
+}
 .fixture-notice,
 .fixture-notice-link {
   display: block;
