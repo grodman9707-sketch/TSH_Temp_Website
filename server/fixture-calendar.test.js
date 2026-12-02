@@ -109,7 +109,10 @@ try {
   const stored = JSON.parse(fs.readFileSync(path.join(dir, "db.json"), "utf8"));
   const week14 = stored.fixtures.find((f) => f.id === 6);
   const played = stored.fixtures.find((f) => f.id === 4);
-  check("the last unplayed week lines up with the other divisions", week14?.weekStart === "2026-12-21");
+  check(
+    "the aligned holiday week then pauses until play resumes",
+    week14?.weekStart === "2027-01-04" && week14?.date === "2027-01-04"
+  );
   check("stored played date is untouched", played?.date === "2026-09-24" && played?.status === "played");
   check("the repair is marked done so a later edit is not pulled back again", stored.structure?.weekGridAligned === true);
 } catch (err) {

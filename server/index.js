@@ -8,6 +8,14 @@ import { roundRobinWeeks, addDays, pairingKey } from "./season.js";
 import { fillMissingRosterByes } from "./rosterFixtures.js";
 import { giveHarleyWeekOneToJamie } from "./harleyWeekOne.js";
 import { alignLaggingDivisionWeeks } from "./fixtureCalendar.js";
+import {
+  applyHolidayHold,
+  holidayHoldNotice,
+  holidayPlayError,
+  isHolidayHoldDate,
+  skipHolidayHoldDate,
+  HOLIDAY_HOLD_ERROR,
+} from "./holidayHold.js";
 import { divisionReview } from "./divisionReview.js";
 import { standingsForLeague } from "./standings.js";
 import { injuredLeagueIds, isInjuredIn } from "./injury.js";
@@ -2191,6 +2199,12 @@ function migrate(db) {
     if (alignLaggingDivisionWeeks(db.fixtures)) changed = true;
     if (setStructureFlag(db, "weekGridAligned")) changed = true;
   }
+  // One pass, after the week grid is aligned: unplayed rounds on or after
+  // December 21, 2026 slide forward so the next league week is January 4, 2027.
+  if (!structureState(db).holidayHold2026) {
+    if (applyHolidayHold(db.fixtures)) changed = true;
+    if (setStructureFlag(db, "holidayHold2026")) changed = true;
+  }
   if (syncInjuryVacancies(db)) changed = true;
   if (awardDueByeWins(db)) changed = true;
   if (changed) writeDb(db);
@@ -2539,6 +2553,8 @@ function screenshotUploadError(fixture, db) {
   if (fixture.status === "submitted" || fixture.status === "pending_verify") {
     return "This result is already submitted. The other player must verify it, or dispute it so it can be sent again";
   }
+  const paused = holidayPlayError();
+  if (paused) return paused;
   if (fixture.scheduleStatus !== "agreed" && !skipsVisitorAccept(db, fixture)) {
     return "The visiting player must accept the home player's proposed date and time before screenshots can be uploaded";
   }
@@ -2877,7 +2893,9 @@ async function handleApi(req, res, url) {
   const user = currentUser(req, db, url);
   const body = method === "GET" || method === "HEAD" || method === "OPTIONS" ? {} : await readBody(req);
 
-  if (method === "GET" && p === "/api/content") return json(res, 200, { ok: true, content: db.content, league: db.league });
+  if (method === "GET" && p === "/api/content") {
+    return json(res, 200, { ok: true, content: db.content, league: db.league, notice: holidayHoldNotice() });
+  }
   if (method === "GET" && p === "/api/rules") return json(res, 200, { ok: true, ...leagueRules });
   if (method === "GET" && p === "/api/about") return json(res, 200, { ok: true, ...aboutContent });
   if (method === "GET" && p === "/api/staff-profiles") {
@@ -3625,6 +3643,8 @@ async function handleApi(req, res, url) {
     if (!m) return json(res, 400, { ok: false, error: "Choose a date and time" });
     const proposedDate = m[1];
     const proposedTime = m[2];
+    const paused = holidayPlayError(new Date(), proposedDate);
+    if (paused) return json(res, 400, { ok: false, error: paused });
     // Interpret the proposer's chosen wall-clock time in their own timezone so we
     // can store an absolute instant. Everyone then sees it in their local time.
     const tz = isValidTimeZone(body.tz) ? body.tz : user.timezone || defaultTimezoneForRegional(user.regionalChoice);
@@ -3652,6 +3672,8 @@ async function handleApi(req, res, url) {
     if (!fixture.proposedDate || !fixture.proposedTime || !fixture.proposedBy) {
       return json(res, 400, { ok: false, error: "No time has been proposed yet" });
     }
+    const paused = holidayPlayError(new Date(), fixture.proposedDate);
+    if (paused) return json(res, 400, { ok: false, error: paused });
     if (Number(fixture.proposedBy) === user.id) {
       return json(res, 400, { ok: false, error: "The home player proposed this time — you need to accept it" });
     }
@@ -4390,6 +4412,8 @@ async function handleApi(req, res, url) {
     if (method === "POST" && p === "/api/admin/fixtures") {
       const leagueId = Number(body.leagueId);
       if (!managesLeague(user, leagueId)) return json(res, 403, { ok: false, error: "You can only create fixtures in your league" });
+      const fixtureDate = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      if (isHolidayHoldDate(fixtureDate)) return json(res, 400, { ok: false, error: HOLIDAY_HOLD_ERROR });
       const homeBye = String(body.homeId || "").trim().toLowerCase() === "bye";
       const awayBye = String(body.awayId || "").trim().toLowerCase() === "bye";
       if (homeBye && awayBye) return json(res, 400, { ok: false, error: "A bye needs one player" });
@@ -4494,9 +4518,11 @@ async function handleApi(req, res, url) {
       const weeks = roundRobinWeeks(players.map((p) => p.id), { doubleRound });
       let nextId = Math.max(0, ...db.fixtures.map((f) => f.id)) + 1;
       const created = [];
+      let cursor = String(startDate).slice(0, 10);
       weeks.forEach((matches, index) => {
         const week = index + 1;
-        const date = addDays(startDate, (week - 1) * weekGapDays);
+        const date = skipHolidayHoldDate(cursor);
+        cursor = addDays(date, weekGapDays);
         for (const m of matches) {
           const key = pairingKey(m.homeId, m.awayId);
           if (existing.has(key)) continue;
@@ -4797,6 +4823,9 @@ async function handleApi(req, res, url) {
       const weekStart = String(body.weekStart || "").slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) return json(res, 400, { ok: false, error: "Enter the week start date" });
       const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || "").slice(0, 10)) ? String(body.date).slice(0, 10) : weekStart;
+      if (isHolidayHoldDate(weekStart) || isHolidayHoldDate(date)) {
+        return json(res, 400, { ok: false, error: HOLIDAY_HOLD_ERROR });
+      }
       const homeBye = String(body.homeId || "").trim().toLowerCase() === "bye";
       const awayBye = String(body.awayId || "").trim().toLowerCase() === "bye";
       if (homeBye && awayBye) return json(res, 400, { ok: false, error: "A bye needs one player" });
