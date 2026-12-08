@@ -323,6 +323,28 @@ try {
       sentBackAway.data.alerts?.some((item) => item.fixtureId === flagged.data.fixture.id && item.kind === "resubmit" && item.source === "disputed") &&
       (await waitLog("resubmit_stats"))
   );
+  const blankResubmit = await api(port, `/api/my-fixtures/${flagged.data.fixture.id}/screenshots`, {
+    method: "POST",
+    token: homeTok,
+    body: { image1: PNG, image2: PNG, ...STATS },
+  });
+  check("player can resubmit after an opponent sends stats back", blankResubmit.status === 200 && blankResubmit.data.fixture?.status === "pending_verify");
+  const blankDispute = await api(port, `/api/fixtures/${flagged.data.fixture.id}/dispute-stats`, {
+    method: "POST",
+    token: awayTok,
+    body: {},
+  });
+  check(
+    "sending stats back without a note still records a dispute",
+    blankDispute.status === 200 && blankDispute.data.fixture?.status === "scheduled" && Boolean(blankDispute.data.fixture?.statsDisputeAt)
+  );
+  const noNoteHome = await api(port, "/api/my-fixtures?alerts=1", { token: homeTok });
+  const noNoteAway = await api(port, "/api/my-fixtures?alerts=1", { token: awayTok });
+  check(
+    "a blank sent-back note still shows resubmit alerts",
+    noNoteHome.data.alerts?.some((item) => item.fixtureId === flagged.data.fixture.id && item.kind === "resubmit" && item.source === "disputed" && item.note === "") &&
+      noNoteAway.data.alerts?.some((item) => item.fixtureId === flagged.data.fixture.id && item.kind === "resubmit" && item.source === "disputed" && item.note === "")
+  );
 
   const declineFix = await api(port, "/api/admin/fixtures", {
     method: "POST",
@@ -391,6 +413,7 @@ try {
   check("My Matches still has a propose form", appJs.includes('data-form="PROPOSE"') && appJs.includes("Propose date & time"));
   check("approve desk can decline and request a resubmit", appJs.includes("DECLINE & REQUEST RESUBMIT") && appJs.includes("decline-stats") && appJs.includes("Resubmit requested"));
   check("players see an alert when stats need confirming or resubmitting", appJs.includes("CONFIRM STATS") && appJs.includes("RESUBMIT STATS") && appJs.includes("statsAlertBanner"));
+  check("a sent-back fixture can explain resubmit even without a note", appJs.includes("f.statsDisputeNote || f.statsDisputeAt"));
   check("propose is not hidden when visitor accept is skipped", !/scheduleAcceptRequired === false\) return ""/.test(appJs));
   check("admin can mark skip accept on one existing match", appJs.includes("SKIP ACCEPT (THIS MATCH)") && appJs.includes("/skip-accept"));
   check("result form asks for screenshots and stats", appJs.includes("SUBMIT RESULT") && appJs.includes('data-form="VERIFYSTATS"') && appJs.includes("verify-stats"));

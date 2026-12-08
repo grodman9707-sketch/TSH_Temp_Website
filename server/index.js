@@ -2167,6 +2167,11 @@ function migrate(db) {
       f.resubmitRequest = null;
       changed = true;
     }
+    if (!("statsDisputeAt" in f)) {
+      f.statsDisputeAt = "";
+      f.statsDisputeBy = null;
+      changed = true;
+    }
     if (typeof f.staffNotice !== "string") {
       f.staffNotice = "";
       f.staffNoticeAt = "";
@@ -2394,6 +2399,8 @@ function newFixture(partial) {
     opponentVerifiedAt: null,
     statsDisputeNote: "",
     resubmitRequest: null,
+    statsDisputeAt: "",
+    statsDisputeBy: null,
     staffNotice: "",
     staffNoticeAt: "",
     staffNoticeBy: null,
@@ -3591,6 +3598,8 @@ async function handleApi(req, res, url) {
     fixture.opponentVerifiedBy = null;
     fixture.opponentVerifiedAt = null;
     fixture.statsDisputeNote = "";
+    fixture.statsDisputeAt = "";
+    fixture.statsDisputeBy = null;
     fixture.resubmitRequest = null;
     const confirmMail = statsActionMessages(db, fixture, "confirm");
     writeDb(db);
@@ -3725,8 +3734,10 @@ async function handleApi(req, res, url) {
     if (Number(fixture.resultSubmittedBy) === Number(user.id)) {
       return json(res, 403, { ok: false, error: "Wait for the other player to verify, or ask them to dispute if the numbers are wrong" });
     }
-    fixture.statsDisputeNote = String(body.note || "").trim().slice(0, 400);
     clearResultSubmission(fixture);
+    fixture.statsDisputeNote = String(body.note || "").trim().slice(0, 400);
+    fixture.statsDisputeAt = new Date().toISOString();
+    fixture.statsDisputeBy = user.id;
     const disputeMail = statsActionMessages(db, fixture, "resubmit_disputed");
     writeDb(db);
     dispatchNotifications(disputeMail);

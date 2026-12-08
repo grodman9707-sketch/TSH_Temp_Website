@@ -635,7 +635,7 @@ function screenshotUploader(f) {
   return `<form class="space-y-3" data-form="UPLOADBOTH" data-id="${f.id}">
     <p class="text-xs text-muted">Upload both DartCounter screenshots and type the match stats. The other player then verifies the numbers. They only hit the league table after an admin approves.</p>
     ${f.resubmitRequested ? `<p class="text-xs gold">An admin declined the last stats${f.resubmitNote ? `: ${esc(f.resubmitNote)}` : ""}. Submit them again.</p>` : ""}
-    ${f.statsDisputeNote ? `<p class="text-xs gold">Last submission was sent back${f.statsDisputeNote ? `: ${esc(f.statsDisputeNote)}` : "."} Submit again.</p>` : ""}
+    ${f.statsDisputeNote || f.statsDisputeAt ? `<p class="text-xs gold">Last submission was sent back${f.statsDisputeNote ? `: ${esc(f.statsDisputeNote)}` : "."} Submit again.</p>` : ""}
     <label class="shot-card block">
       <div class="text-[11px] font-bold tracking-widest text-muted">SCREENSHOT 1 OF 2</div>
       <input class="mt-2" type="file" name="screenshot1" accept="image/png,image/jpeg,image/webp" data-draft-slot="1" data-draft-id="${f.id}">

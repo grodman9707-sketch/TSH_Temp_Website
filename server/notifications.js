@@ -136,7 +136,7 @@ export function statsAlertsFor(db, user) {
       continue;
     }
     const dispute = String(fixture.statsDisputeNote || "").trim();
-    if (fixture.status === "scheduled" && dispute) {
+    if (fixture.status === "scheduled" && (dispute || fixture.statsDisputeAt)) {
       alerts.push({ ...base, kind: "resubmit", source: "disputed", note: dispute });
     }
   }

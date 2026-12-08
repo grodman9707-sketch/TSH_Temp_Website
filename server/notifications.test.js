@@ -180,6 +180,7 @@ const alertDb = {
     { id: 41, leagueId: 1, week: 3, homeId: 1, awayId: 2, status: "scheduled", resubmitRequest: { note: "Checkout does not match" }, weekStart: "2026-08-16" },
     { id: 42, leagueId: 1, week: 4, homeId: 1, awayId: 2, status: "scheduled", statsDisputeNote: "Legs are wrong", weekStart: "2026-08-16" },
     { id: 43, leagueId: 1, week: 9, homeId: 1, awayId: 2, status: "scheduled", resubmitRequest: { note: "Too early" }, weekStart: "2099-01-01", date: "2099-01-04" },
+    { id: 44, leagueId: 1, week: 5, homeId: 1, awayId: 2, status: "scheduled", statsDisputeNote: "", statsDisputeAt: "2026-08-20T12:00:00.000Z", weekStart: "2026-08-16" },
   ],
 };
 const awayAlerts = statsAlertsFor(alertDb, alertDb.users[1]);
@@ -198,6 +199,11 @@ check(
   "both players are alerted when stats are sent back as incorrect",
   homeAlerts.some((item) => item.fixtureId === 42 && item.kind === "resubmit" && item.source === "disputed" && item.note === "Legs are wrong") &&
     awayAlerts.some((item) => item.fixtureId === 42 && item.source === "disputed")
+);
+check(
+  "a sent-back result with no note still alerts both players",
+  homeAlerts.some((item) => item.fixtureId === 44 && item.kind === "resubmit" && item.source === "disputed" && item.note === "") &&
+    awayAlerts.some((item) => item.fixtureId === 44 && item.kind === "resubmit" && item.source === "disputed" && item.note === "")
 );
 check("an unreleased week does not raise a stats alert", !awayAlerts.some((item) => item.fixtureId === 43) && !homeAlerts.some((item) => item.fixtureId === 43));
 
