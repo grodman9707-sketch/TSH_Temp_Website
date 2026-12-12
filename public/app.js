@@ -5903,8 +5903,8 @@ document.addEventListener("submit", async (e) => {
         ? ""
         : pools?.kind === "draw"
           ? " Draw on the wheel again so the name draw uses these pools."
-          : saved.tournament?.status === "brackets"
-            ? " Regenerate the bracket so it uses these pools."
+          : pools?.kind === "bracket"
+            ? " Generate the bracket again so it uses these pools."
             : " Make even teams again so the new pools are used.";
       const cleared = saved.pairsCleared ? " A pair that crossed pools was cleared." : "";
       state.error = "";

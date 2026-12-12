@@ -625,6 +625,40 @@ const poolFinal = poolBracket.tournament?.bracket?.rounds?.at(-1)?.matches?.[0];
 const poolWin = recordTournamentResult(poolDb, poolId, poolFinal?.id, { winnerTeamId: poolFinal?.teamAId, scoreA: 2, scoreB: 0 });
 const poolLocked = saveAvgPools(poolDb, poolId, { high: [1, 4], low: [2, 3] });
 check("pools lock after a result is saved", poolWin.status === 200 && poolLocked.status === 400 && /cannot be changed/i.test(poolLocked.error || ""));
+
+const staleDb = {
+  users: [poolUser(1, "Stale High A", 90), poolUser(2, "Stale High B", 80), poolUser(3, "Stale Low A", 40), poolUser(4, "Stale Low B", 30)],
+  tournaments: [],
+};
+const staleCup = createTournament(staleDb, { id: 1 }, {
+  title: "Stale Pools",
+  format: "singles",
+  poolMode: "avg",
+  avgSplit: 60,
+  nameWheel: false,
+  startsAt: "2026-12-01T19:00",
+  tz: "UTC",
+});
+for (const user of staleDb.users) signupTournament(staleDb, staleCup.tournament.id, user);
+const staleBracket = generateTournamentBracket(staleDb, staleCup.tournament.id, { rng: identityRng });
+const staleFirstMatch = staleBracket.tournament?.draws?.[0]?.bracket?.rounds?.[0]?.matches?.[0];
+const staleSaved = saveAvgPools(staleDb, staleCup.tournament.id, { high: [1, 3], low: [2, 4] });
+const staleResult = recordTournamentResult(staleDb, staleCup.tournament.id, staleFirstMatch?.id, {
+  winnerTeamId: staleFirstMatch?.teamAId,
+  scoreA: 2,
+  scoreB: 0,
+});
+check(
+  "changing average pools clears generated brackets before any result is saved",
+  staleBracket.status === 200 &&
+    staleSaved.status === 200 &&
+    staleSaved.needsRedraw === true &&
+    staleSaved.tournament.status === "open" &&
+    !staleSaved.tournament.bracket &&
+    !(staleSaved.tournament.draws || []).length &&
+    staleResult.status === 400 &&
+    /generate the bracket first/i.test(staleResult.error || "")
+);
 const plainDb = { users: [], tournaments: [] };
 const plain = createTournament(plainDb, { id: 1 }, { title: "Singles", format: "singles", startsAt: "2026-12-01T19:00", tz: "UTC" });
 check("a singles field without average pools cannot be edited this way", saveAvgPools(plainDb, plain.tournament.id, { high: [], low: [] }).status === 400);

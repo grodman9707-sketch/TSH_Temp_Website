@@ -1068,6 +1068,15 @@ function applyBracket(tournament, composed) {
   refreshStatus(tournament);
 }
 
+function clearGeneratedBracket(tournament) {
+  tournament.teams = [];
+  tournament.bracket = null;
+  tournament.draws = null;
+  tournament.generatedAt = null;
+  tournament.status = "open";
+  tournament.completedAt = null;
+}
+
 function roundOneSlots(bracket) {
   const slots = [];
   for (const match of bracket?.rounds?.[0]?.matches || []) {
@@ -1243,8 +1252,10 @@ export function saveAvgPools(db, id, body) {
       (tournament.manualTeams || []).some((team) => (team.playerIds || []).length) ||
       (tournament.wheelReveal && (tournament.wheelReveal.order || []).length)
   );
+  const hadBracket = Boolean(drawList(tournament).length);
   tournament.manualTeams = [];
   tournament.wheelReveal = null;
+  if (hadBracket) clearGeneratedBracket(tournament);
   return { status: 200, tournament, needsRedraw: hadDraw, pairsCleared };
 }
 
