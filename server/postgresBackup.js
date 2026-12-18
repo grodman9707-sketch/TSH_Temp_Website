@@ -71,6 +71,8 @@ export function snapshotPayload(db) {
       adminProfiles: db.adminProfiles || [],
       approvals: db.approvals || [],
       sheetsExport: db.sheetsExport || { key: "", createdAt: "", createdById: null },
+      dartcounterConnections: db.dartcounterConnections || [],
+      dartcounterMatches: db.dartcounterMatches || [],
     })
   );
 }

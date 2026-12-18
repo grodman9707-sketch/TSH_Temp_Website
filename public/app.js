@@ -773,10 +773,10 @@ document.addEventListener(
   true
 );
 const CRESTS = {
-  main: "/images/tsh-main-crest.png?v=55",
-  europe: "/images/tsh-europe-crest.png?v=55",
-  americas: "/images/tsh-america-crest.png?v=55",
-  world: "/images/tsh-world-crest.png?v=55",
+  main: "/images/tsh-main-crest.png?v=58",
+  europe: "/images/tsh-europe-crest.png?v=58",
+  americas: "/images/tsh-america-crest.png?v=58",
+  world: "/images/tsh-world-crest.png?v=58",
 };
 function crest(size = 64, which = "main", extraClass = "") {
   const src = CRESTS[which] || CRESTS.main;
@@ -872,7 +872,7 @@ function layout(inner, { arena = false, home = false } = {}) {
     ["/about", "About Us"],
   ];
   if (state.user) {
-    links.push(["/dashboard", "Dashboard"], ["/my-matches", "My Matches"]);
+    links.push(["/dashboard", "Dashboard"], ["/my-matches", "My Matches"], ["/dartcounter", "DartCounter"]);
     if (isStaff()) links.push(["/admin", "Admin"]);
   }
   return `
@@ -1694,6 +1694,25 @@ async function pageDashboard() {
         ${panel(`<div class="text-xs tracking-widest text-muted">AWAITING ADMIN</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => f.status === "submitted").length}</div>`)}
       </div>
       <a href="/my-matches" class="mt-6 inline-block text-sm font-bold tracking-widest gold">OPEN MY MATCHES →</a>
+      ${
+        u.dartcounter?.status === "needs_reconnect"
+          ? panel(
+              `<div class="text-xs tracking-widest gold">DARTCOUNTER</div>
+               <p class="mt-2 text-sm text-muted">Your DartCounter login expired. Reconnect to keep importing match stats.</p>
+               <a href="/dartcounter" class="btn-gold mt-4 inline-block">RECONNECT DARTCOUNTER</a>`,
+              "mt-6"
+            )
+          : panel(
+              `<div class="text-xs tracking-widest gold">DARTCOUNTER</div>
+               <p class="mt-2 text-sm text-muted">${
+                 u.dartcounter?.connected
+                   ? "Check agreed league matches on DartCounter. Only a game on the agreed date is recorded."
+                   : "Link DartCounter so an agreed league match can be recorded from the game you play that day."
+               }</p>
+               <a href="/dartcounter" class="btn-gold mt-4 inline-block">${u.dartcounter?.connected ? "OPEN DARTCOUNTER STATS" : "CONNECT DARTCOUNTER"}</a>`,
+              "mt-6"
+            )
+      }
       ${panel(inviteShareInner(), "mt-6")}
       ${staffContactPanel}
 
@@ -1744,6 +1763,83 @@ async function pageDashboard() {
     { arena: true }
   );
 }
+function dartcounterConnectForm(title, buttonLabel) {
+  return `<h2 class="text-lg font-bold">${title}</h2>
+    <p class="mt-2 text-sm text-muted">The password is used once to sign in and is not saved.</p>
+    <form class="mt-4 space-y-3" data-form="CONNECTDC">
+      <label class="block text-xs font-semibold uppercase tracking-widest text-muted">DartCounter email</label>
+      <input name="email" type="email" required autocomplete="username">
+      <label class="block text-xs font-semibold uppercase tracking-widest text-muted">DartCounter password</label>
+      ${passwordField("password", "DartCounter password", "current-password", "required")}
+      <button class="btn-gold">${buttonLabel}</button>
+    </form>`;
+}
+async function pageDartcounter() {
+  const d = await api("/api/dartcounter/stats");
+  const dc = d.dartcounter || {};
+  const stats = d.stats || {};
+  const recent = d.recent || [];
+  const connected = Boolean(dc.connected);
+  const needsReconnect = dc.status === "needs_reconnect";
+  const syncing = Boolean(state.dcSyncing);
+  const statCard = (label, value) =>
+    panel(`<div class="text-xs tracking-widest text-muted">${label}</div><div class="mt-2 text-2xl font-extrabold gold">${esc(value)}</div>`);
+  const recentRows = recent.length
+    ? recent
+        .map(
+          (m) =>
+            `<div class="split-row border-b border-white/10 py-2 text-sm">
+              <span class="min-w-0 break-words">${esc(m.homeName || "Home")} vs ${esc(m.awayName || "Away")} · ${esc(m.agreedDate || "")}${m.score ? ` · ${esc(m.score)}` : ""}</span>
+              <span class="text-muted">3DA ${esc(m.threeDartAvg)} · 180s ${esc(m.oneEighties)}</span>
+            </div>`
+        )
+        .join("")
+    : `<p class="text-sm text-muted">No agreed league match has been recorded yet.</p>`;
+  return layout(
+    `<div class="mx-auto max-w-4xl px-4 py-10">
+      <p class="page-kicker text-xs font-semibold gold">PLAYER HUB</p>
+      <h1 class="page-title mt-2 font-extrabold">DartCounter</h1>
+      <p class="mt-2 text-sm text-muted">The site checks only your agreed league fixture. A DartCounter game is recorded when it is 501 best of 9, between those two players, and played on the agreed date. Other games are ignored. The table still waits for screenshots and an admin.</p>
+      ${state.error ? `<p class="mt-4 text-sm text-red-400">${esc(state.error)}</p>` : ""}
+      ${state.notice ? `<p class="mt-4 text-sm gold">${esc(state.notice)}</p>` : ""}
+      ${panel(
+        !connected
+          ? dartcounterConnectForm("Connect DartCounter", "CONNECT DARTCOUNTER")
+          : needsReconnect
+            ? `${dartcounterConnectForm("Reconnect DartCounter", "RECONNECT DARTCOUNTER")}
+               <form class="mt-4" data-form="DISCONNECTDC"><button class="btn-ghost">DISCONNECT DARTCOUNTER</button></form>`
+            : `<h2 class="text-lg font-bold">Connected</h2>
+               <p class="mt-2 text-sm text-muted">Confirm this is your DartCounter profile, then check your agreed league matches.</p>
+               ${
+                 dc.profileUrl
+                   ? `<p class="mt-3"><a class="gold font-semibold" href="${esc(dc.profileUrl)}" target="_blank" rel="noopener noreferrer" data-external="1">Open DartCounter profile →</a></p>`
+                   : ""
+               }
+               ${dc.lastSyncedAt ? `<p class="mt-2 text-xs text-muted">Last synced ${esc(String(dc.lastSyncedAt).replace("T", " ").slice(0, 16))} UTC</p>` : ""}
+               <div class="mt-4 flex flex-wrap gap-2">
+                 <form data-form="SYNCDC"><button class="btn-gold" ${syncing ? "disabled" : ""}>${syncing ? "CHECKING…" : "CHECK AGREED MATCHES"}</button></form>
+                 <form data-form="DISCONNECTDC"><button class="btn-ghost">DISCONNECT DARTCOUNTER</button></form>
+               </div>`
+      )}
+      ${
+        connected
+          ? `<div class="mt-6 grid gap-4 sm:grid-cols-2 md:grid-cols-3">
+              ${statCard("3DA", stats.threeDartAvg ?? 0)}
+              ${statCard("FIRST 9", stats.firstNineAvg ?? 0)}
+              ${statCard("180s", stats.oneEighties ?? 0)}
+              ${statCard("140+", stats.scores140 ?? 0)}
+              ${statCard("100+", stats.scores100 ?? 0)}
+              ${statCard("CHECKOUT %", `${stats.checkoutPercent ?? 0}%`)}
+              ${statCard("HIGHEST", stats.highestScore ?? 0)}
+              ${statCard("MATCHES", stats.matches ?? 0)}
+            </div>
+            ${panel(`<h2 class="text-lg font-bold">Recorded league matches</h2><div class="mt-3">${recentRows}</div>`, "mt-6")}`
+          : ""
+      }
+    </div>`,
+    { arena: true }
+  );
+}
 async function pageMyMatches() {
   const d = await api("/api/my-fixtures");
   return layout(
@@ -1763,6 +1859,11 @@ async function pageMyMatches() {
                 <div><div class="text-xs uppercase tracking-widest text-muted">${esc(f.leagueName)} · ${esc(fixtureWhen(f))}</div>
                 <div class="mt-1 text-lg font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)}</div>
                 <div class="mt-1 text-xs text-muted">${f.screenshotCount || 0}/2 screenshots uploaded${hasNumericExtracted(f.extractedStats) ? " · stats extracted, awaiting admin verify" : ""}</div>
+                ${
+                  f.dartcounterFlagged
+                    ? `<div class="mt-1 text-xs gold">DartCounter result recorded for the agreed date${f.dartcounterScore ? ` · ${esc(f.dartcounterScore)}` : ""}. Screenshots and admin verify still make it count.</div>`
+                    : ""
+                }
                 ${
                   f.hasBothScreenshots || f.status === "submitted"
                     ? `<div class="mt-1 text-xs gold">${hasNumericExtracted(f.extractedStats) ? "Stats extracted, awaiting admin verify." : "Screenshots in — awaiting admin verify."}</div>`
@@ -2418,6 +2519,7 @@ function matchRoute(path) {
   if (q === "/forgot-password") return ["forgot"];
   if (q === "/dashboard") return ["dashboard"];
   if (q === "/my-matches") return ["matches"];
+  if (q === "/dartcounter") return ["dartcounter"];
   if (q === "/rules") return ["rules"];
   if (q === "/about" || q === "/contact") return ["about"];
   if (q === "/announcements") return ["news"];
@@ -2435,7 +2537,7 @@ async function render() {
       go("/sign-up");
       return;
     }
-    if (["dashboard", "matches", "admin"].includes(route[0]) && !state.user) {
+    if (["dashboard", "matches", "admin", "dartcounter"].includes(route[0]) && !state.user) {
       go("/sign-in");
       return;
     }
@@ -2455,6 +2557,7 @@ async function render() {
       invite: () => pageInvite(),
       forgot: () => pageForgotPassword(),
       dashboard: pageDashboard,
+      dartcounter: pageDartcounter,
       matches: pageMyMatches,
       player: () => pagePlayer(route[1]),
       rules: pageRules,
@@ -2868,6 +2971,52 @@ document.addEventListener("submit", async (e) => {
       const d = await api("/api/account/profile", { method: "POST", body: JSON.stringify(fd) });
       state.user = d.user;
       state.notice = "Profile saved.";
+      render();
+    } else if (kind === "CONNECTDC") {
+      const d = await api("/api/dartcounter/connect", { method: "POST", body: JSON.stringify({ email: fd.email, password: fd.password }) });
+      if (d.user) state.user = d.user;
+      state.notice = d.dartcounter?.status === "needs_reconnect" ? "Reconnect DartCounter." : "DartCounter connected. Confirm your profile, then sync matches.";
+      render();
+    } else if (kind === "DISCONNECTDC") {
+      const d = await api("/api/dartcounter/disconnect", { method: "POST", body: "{}" });
+      if (d.user) state.user = d.user;
+      state.notice = "DartCounter disconnected. Your password was never stored.";
+      render();
+    } else if (kind === "SYNCDC") {
+      if (state.dcSyncing) return;
+      state.dcSyncing = true;
+      state.error = "";
+      state.notice = "Checking agreed league matches…";
+      render();
+      let imported = 0;
+      let updated = 0;
+      let skipped = 0;
+      let last = {};
+      try {
+        for (let i = 0; i < 200; i += 1) {
+          last = await api("/api/dartcounter/sync", { method: "POST", body: "{}" });
+          imported += last.imported || 0;
+          updated += last.updated || 0;
+          skipped += last.skipped || 0;
+          if (last.user) state.user = last.user;
+          if (last.needsReconnect) {
+            state.notice = "Reconnect DartCounter. Your saved login expired.";
+            break;
+          }
+          if (last.error && last.done) {
+            state.notice = last.error;
+            break;
+          }
+          state.notice = last.message
+            ? last.message
+            : last.done
+              ? `Check finished. Recorded ${imported}, updated ${updated}.`
+              : `Checking agreed matches… ${last.remaining || 0} left.`;
+          if (last.done) break;
+        }
+      } finally {
+        state.dcSyncing = false;
+      }
       render();
     } else if (kind === "JOINLEAGUE") {
       const d = await api("/api/account/league-request", { method: "POST", body: JSON.stringify({ kind: "join", regionalId: fd.regionalId, note: fd.note }) });

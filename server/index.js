@@ -24,6 +24,15 @@ import {
   sheetsKeyPayload,
   sheetsRows,
 } from "./sheetsExport.js";
+import { assertEncryptionKeyOrExit, encryptToken } from "./tokenCrypto.js";
+import { dartcounterLogin } from "./dartcounterClient.js";
+import { aggregateMatchStats, publicStats, publicSyncedMatch } from "./dartcounterStats.js";
+import {
+  connectionForPlayer,
+  ensureDartcounterCollections,
+  publicDartcounter,
+  syncPlayerBatch,
+} from "./dartcounterSync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, "..");
@@ -99,6 +108,7 @@ const MOCK_EMAILS = new Set([
   "drew@tshdarts.com",
 ]);
 const cookieSecure = onRailway || process.env.NODE_ENV === "production";
+assertEncryptionKeyOrExit({ onRailway });
 
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -215,6 +225,7 @@ function readDb() {
   if (!Array.isArray(db.approvals)) db.approvals = [];
   if (!Array.isArray(db.adminProfiles)) db.adminProfiles = [];
   if (!Array.isArray(db.leagueRequests)) db.leagueRequests = [];
+  ensureDartcounterCollections(db);
   return db;
 }
 function writeDb(db) {
@@ -222,7 +233,7 @@ function writeDb(db) {
   scheduleOffsiteSync(() => readDb());
 }
 function publicUser(u, db) {
-  const { password, avatarFile, passwordReset, ...rest } = u;
+  const { password, avatarFile, passwordReset, tokenCipher, ...rest } = u;
   const leagueIds = userLeagueIds(u);
   const adminIds = adminLeagueIds(u);
   const roles = userRoles(u);
@@ -251,6 +262,7 @@ function publicUser(u, db) {
     openJoinRegionals: db ? openJoinRegionals(db, u) : [],
     pendingLeagueRequests: db ? pendingLeagueRequestsForUser(db, u.id) : [],
     communityJoinPending: Boolean(u.communityJoinPending),
+    dartcounter: db ? publicDartcounter(db, u.id) : { connected: false, status: "", dcUserId: null, lastSyncedAt: "", profileUrl: "" },
   };
 }
 function nextId(list) {
@@ -1220,6 +1232,14 @@ function migrate(db) {
     db.leagueRequests = [];
     changed = true;
   }
+  if (!Array.isArray(db.dartcounterConnections)) {
+    db.dartcounterConnections = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.dartcounterMatches)) {
+    db.dartcounterMatches = [];
+    changed = true;
+  }
   for (const u of db.users) {
     if (!("adminLeagueId" in u)) {
       u.adminLeagueId = null;
@@ -1581,6 +1601,12 @@ function withNames(db, f) {
     weekStart: f.weekStart || f.date || "",
     releaseAt: fixtureReleaseAt(f)?.toISOString() || null,
     released: isFixtureReleased(f),
+    dartcounterFlagged: Boolean(f.dartcounter?.flagged && f.dartcounter?.matchId),
+    dartcounterAgreedDate: f.dartcounter?.agreedDate || "",
+    dartcounterScore:
+      f.dartcounter?.home && f.dartcounter?.away
+        ? `${Number(f.dartcounter.home.legs) || 0}-${Number(f.dartcounter.away.legs) || 0}`
+        : "",
   };
   delete named.screenshotFile;
   delete named.screenshot1File;
@@ -2106,7 +2132,7 @@ async function handleApi(req, res, url) {
   }
 
   if (!user && p.startsWith("/api/") && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
-    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/account"].some((x) => p === x || p.startsWith(x))) {
+    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
       return json(res, 401, { ok: false, error: "Login required" });
     }
   }
@@ -2164,6 +2190,120 @@ async function handleApi(req, res, url) {
     u.communityJoinPending = false;
     writeDb(db);
     return json(res, 200, { ok: true, user: publicUser(u, db) });
+  }
+
+  if (method === "GET" && p === "/api/dartcounter") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    return json(res, 200, { ok: true, dartcounter: publicDartcounter(db, user.id) });
+  }
+
+  if (method === "GET" && p === "/api/dartcounter/stats") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const myFixtureIds = new Set(
+      (db.fixtures || [])
+        .filter((f) => Number(f.homeId) === Number(user.id) || Number(f.awayId) === Number(user.id))
+        .map((f) => Number(f.id))
+    );
+    const rows = (db.dartcounterMatches || [])
+      .filter((m) => m.flagged && myFixtureIds.has(Number(m.fixtureId)))
+      .slice()
+      .sort((a, b) => String(b.agreedDate || b.playedAt || "").localeCompare(String(a.agreedDate || a.playedAt || "")));
+    const stats = publicStats(aggregateMatchStats(rows));
+    stats.matches = rows.length;
+    return json(res, 200, {
+      ok: true,
+      dartcounter: publicDartcounter(db, user.id),
+      stats,
+      recent: rows.slice(0, 20).map(publicSyncedMatch),
+    });
+  }
+
+  if (method === "POST" && p === "/api/dartcounter/connect") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const login = String(body.email || body.login || "").trim();
+    const password = String(body.password || "");
+    if (!login || !password) return json(res, 400, { ok: false, error: "DartCounter email and password are required" });
+    let accessToken;
+    let dcUserId;
+    try {
+      const logged = await dartcounterLogin(login, password);
+      accessToken = logged.accessToken;
+      dcUserId = logged.dcUserId;
+    } catch (err) {
+      if (err.code === "DC_UNAUTHORIZED" || err.status === 401) {
+        return json(res, 400, { ok: false, error: "Could not sign in to DartCounter. Check the email and password." });
+      }
+      console.error("DartCounter login failed:", err?.code || "error", err?.status || "");
+      return json(res, 502, { ok: false, error: "DartCounter is unavailable. Try again in a moment." });
+    }
+    let tokenCipher;
+    try {
+      tokenCipher = encryptToken(accessToken);
+    } catch (err) {
+      console.error("DartCounter token encrypt failed:", err?.code || "error");
+      return json(res, 500, { ok: false, error: "Server encryption key is not configured." });
+    }
+    ensureDartcounterCollections(db);
+    const existing = connectionForPlayer(db, user.id);
+    const nowIso = new Date().toISOString();
+    if (existing && String(existing.dcUserId) !== String(dcUserId)) {
+      db.dartcounterMatches = db.dartcounterMatches.filter((m) => Number(m.playerId) !== Number(user.id));
+    }
+    if (existing) {
+      existing.dcUserId = dcUserId;
+      existing.tokenCipher = tokenCipher;
+      existing.status = "active";
+      existing.connectedAt = nowIso;
+      existing.syncQueue = [];
+    } else {
+      db.dartcounterConnections.push({
+        playerId: user.id,
+        dcUserId,
+        tokenCipher,
+        status: "active",
+        lastSyncedAt: "",
+        connectedAt: nowIso,
+        syncQueue: [],
+      });
+    }
+    writeDb(db);
+    return json(res, 200, { ok: true, dartcounter: publicDartcounter(db, user.id), user: publicUser(user, db) });
+  }
+
+  if (method === "POST" && p === "/api/dartcounter/disconnect") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    ensureDartcounterCollections(db);
+    db.dartcounterConnections = db.dartcounterConnections.filter((c) => Number(c.playerId) !== Number(user.id));
+    writeDb(db);
+    return json(res, 200, { ok: true, dartcounter: publicDartcounter(db, user.id), user: publicUser(user, db) });
+  }
+
+  if (method === "POST" && p === "/api/dartcounter/sync") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    let result;
+    try {
+      result = await syncPlayerBatch(db, user.id, { batchSize: 5 });
+    } catch (err) {
+      console.error(`DartCounter sync route failed for player ${user.id}: ${err?.code || "error"}`);
+      return json(res, 200, {
+        ok: true,
+        done: true,
+        imported: 0,
+        updated: 0,
+        skipped: 0,
+        remaining: 0,
+        needsReconnect: false,
+        error: "Could not reach DartCounter. Try again in a moment.",
+        dartcounter: publicDartcounter(db, user.id),
+      });
+    }
+    writeDb(db);
+    return json(res, 200, {
+      ok: true,
+      ...result,
+      dartcounter: publicDartcounter(db, user.id),
+      user: publicUser(user, db),
+    });
   }
 
   if (method === "POST" && p === "/api/account/staff-profile") {
@@ -3248,6 +3388,7 @@ server.listen(port, host, () => {
   if (emailCfg.warning) console.warn(`Email notifications WARNING: ${emailCfg.warning}`);
   if (postgresConfigured()) console.log("Postgres backups: ON — snapshots go to DATABASE_URL after each save.");
   else console.log("Postgres backups: OFF — add a Railway PostgreSQL plugin and set DATABASE_URL on this service.");
+  console.log("DartCounter token encryption: ON");
   if (airtableConfigured()) console.log("Airtable sync: ON — Players, Standings, and Fixtures will update after each save.");
   else console.log("Airtable sync: OFF — set AIRTABLE_TOKEN and AIRTABLE_BASE_ID to push the staff spreadsheet.");
   startNotificationLoop();
