@@ -1,0 +1,187 @@
+// League-fixture DartCounter sync. Run: `node server/dartcounterSync.test.js`
+import { encryptToken } from "./tokenCrypto.js";
+import { detailMatchesFixture, isLeagueFormat, syncAllConnectedPlayers, syncPlayerBatch } from "./dartcounterSync.js";
+
+process.env.TOKEN_ENCRYPTION_KEY = "d".repeat(64);
+
+let failures = 0;
+function check(name, cond) {
+  if (cond) console.log(`  ok  - ${name}`);
+  else {
+    failures += 1;
+    console.error(`  FAIL - ${name}`);
+  }
+}
+
+function leagueDetail({ id = "100", finished = "2026-04-01T18:30:00.000Z", homeId = 7, awayId = 8, homeName = "Home Player", awayName = "Away Player" } = {}) {
+  return {
+    id,
+    finished_at: finished,
+    started_at: finished,
+    user_ids: [homeId, awayId],
+    users: [
+      { user_id: homeId, player_name: homeName, result: "won" },
+      { user_id: awayId, player_name: awayName, result: "lost" },
+    ],
+    settings: { start_score: 501, is_best_of: true, has_sets: false, goal_amount: 9 },
+    legs: [
+      {
+        users: [
+          {
+            user_id: homeId,
+            turns: [
+              { total_score: 180, remaining: 321, throws: [{ number: 20, multiplier: 3 }] },
+              { total_score: 141, remaining: 0, throws: [{ number: 20, multiplier: 3 }, { number: 19, multiplier: 3 }, { number: 12, multiplier: 2 }] },
+            ],
+          },
+          { user_id: awayId, turns: [{ total_score: 100, remaining: 401, throws: [] }] },
+        ],
+      },
+    ],
+  };
+}
+
+function baseDb(status = "active") {
+  return {
+    users: [
+      { id: 1, name: "Home League", dartcounterName: "Home Player" },
+      { id: 2, name: "Away League", dartcounterName: "Away Player" },
+    ],
+    fixtures: [
+      {
+        id: 4,
+        homeId: 1,
+        awayId: 2,
+        status: "scheduled",
+        scheduleStatus: "agreed",
+        date: "2026-04-01",
+        proposedTz: "Europe/London",
+        startAt: "2026-04-01T18:00:00.000Z",
+      },
+    ],
+    dartcounterConnections: [
+      { playerId: 1, dcUserId: 7, tokenCipher: encryptToken("tok-1"), status, lastSyncedAt: "" },
+      { playerId: 2, dcUserId: 8, tokenCipher: encryptToken("tok-2"), status: "active", lastSyncedAt: "" },
+    ],
+    dartcounterMatches: [],
+  };
+}
+
+function mockFetch(plan) {
+  return async (url, opts = {}) => {
+    const hit = plan({ url: String(url), method: opts.method || "GET", headers: opts.headers || {} });
+    return {
+      status: hit.status || 200,
+      ok: (hit.status || 200) >= 200 && (hit.status || 200) < 300,
+      json: async () => hit.body,
+    };
+  };
+}
+
+const hit = leagueDetail();
+check(
+  "pair on the agreed London date matches",
+  detailMatchesFixture(hit, { homeDcId: 7, awayDcId: 8, agreedDate: "2026-04-01", timeZone: "Europe/London" })
+);
+check(
+  "a different day does not match",
+  detailMatchesFixture(leagueDetail({ finished: "2026-04-02T18:30:00.000Z" }), {
+    homeDcId: 7,
+    awayDcId: 8,
+    agreedDate: "2026-04-01",
+    timeZone: "Europe/London",
+  }) === false
+);
+check("501 best of 9 is the league format", isLeagueFormat(hit));
+check(
+  "a best of 7 game on the agreed date is not recorded",
+  detailMatchesFixture(
+    { ...hit, settings: { start_score: 501, is_best_of: true, has_sets: false, goal_amount: 7 } },
+    { homeDcId: 7, awayDcId: 8, agreedDate: "2026-04-01", timeZone: "Europe/London" }
+  ) === false
+);
+check(
+  "best of 7 is not recorded",
+  isLeagueFormat({ settings: { start_score: 501, is_best_of: true, has_sets: false, goal_amount: 7 } }) === false
+);
+check(
+  "301 is not recorded",
+  isLeagueFormat({ settings: { start_score: 301, is_best_of: true, has_sets: false, goal_amount: 9 } }) === false
+);
+check(
+  "a third player does not match",
+  detailMatchesFixture(leagueDetail({ awayId: 99 }), { homeDcId: 7, awayDcId: 8, agreedDate: "2026-04-01", timeZone: "Europe/London" }) === false
+);
+
+const listThenDetail = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: hit };
+  return { status: 200, body: { data: [{ id: "100", created_at: "2026-04-01T18:30:00.000Z" }, { id: "other", created_at: "2026-04-01T12:00:00.000Z" }], last_page: 1 } };
+});
+
+const db = baseDb();
+db.dartcounterMatches.push({ playerId: 1, dcMatchId: "old-personal", flagged: false });
+const first = await syncPlayerBatch(db, 1, { fetchImpl: listThenDetail, now: new Date("2026-04-01T20:00:00.000Z"), batchSize: 5 });
+check("records the agreed league match", first.imported === 1 && db.dartcounterMatches.length === 1 && db.dartcounterMatches[0].fixtureId === 4);
+check("flags the fixture and keeps the leg score", db.fixtures[0].dartcounter.flagged === true && db.fixtures[0].dartcounter.home.legs === 1);
+check("drops personal matches that are not league fixtures", db.dartcounterMatches.every((row) => row.flagged && row.fixtureId));
+
+const second = await syncPlayerBatch(db, 1, { fetchImpl: listThenDetail, now: new Date("2026-04-02T20:00:00.000Z"), batchSize: 5 });
+check("does not record the same fixture twice", second.imported === 0 && db.dartcounterMatches.length === 1);
+
+delete db.fixtures[0].dartcounter;
+const again = await syncPlayerBatch(db, 1, { fetchImpl: listThenDetail, now: new Date("2026-04-02T21:00:00.000Z"), batchSize: 5 });
+check("re-sync updates the fixture row", again.updated === 1 && db.dartcounterMatches.length === 1);
+
+const wrongDay = baseDb();
+const wrongDayFetch = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: leagueDetail({ finished: "2026-03-30T18:30:00.000Z" }) };
+  return { status: 200, body: { data: [{ id: "100", created_at: "2026-03-30T18:30:00.000Z" }], last_page: 1 } };
+});
+const missed = await syncPlayerBatch(wrongDay, 1, { fetchImpl: wrongDayFetch, now: new Date("2026-04-01T20:00:00.000Z") });
+check("ignores a game that is not on the agreed date", missed.imported === 0 && !wrongDay.fixtures[0].dartcounter);
+
+const proposed = baseDb();
+proposed.fixtures[0].scheduleStatus = "proposed";
+let proposedCalls = 0;
+const proposedFetch = mockFetch(() => {
+  proposedCalls += 1;
+  return { status: 200, body: { data: [], last_page: 1 } };
+});
+const notAgreed = await syncPlayerBatch(proposed, 1, { fetchImpl: proposedFetch, now: new Date("2026-04-01T20:00:00.000Z") });
+check("a proposed time is not checked", notAgreed.imported === 0 && proposedCalls === 0);
+
+const named = baseDb();
+named.dartcounterConnections = named.dartcounterConnections.filter((c) => c.playerId === 1);
+const namedFetch = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: hit };
+  return { status: 200, body: { data: [{ id: "100" }], last_page: 1 } };
+});
+const byName = await syncPlayerBatch(named, 1, { fetchImpl: namedFetch, now: new Date("2026-04-01T20:00:00.000Z") });
+check("opponent can match by DartCounter name when they have not connected", byName.imported === 1);
+
+const unauthorized = mockFetch(() => ({ status: 401, body: { message: "expired" } }));
+const db401 = baseDb();
+const expired = await syncPlayerBatch(db401, 1, { fetchImpl: unauthorized, now: new Date("2026-04-01T20:00:00.000Z") });
+check("401 marks needs_reconnect", expired.needsReconnect === true && db401.dartcounterConnections[0].status === "needs_reconnect");
+
+const mixed = baseDb();
+mixed.dartcounterConnections[1].status = "needs_reconnect";
+const all = await syncAllConnectedPlayers(mixed, { fetchImpl: listThenDetail, now: new Date("2026-04-01T20:00:00.000Z") });
+check("cron skips players who need reconnect", all.length === 1 && all[0].playerId === 1 && all[0].imported === 1);
+
+let listPages = 0;
+const paged = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: hit };
+  listPages += 1;
+  const page = /page=2/.test(url) ? 2 : 1;
+  return { status: 200, body: { data: [{ id: page === 1 ? "100" : "200" }], last_page: 2 } };
+});
+const dbPages = baseDb();
+const pagedResult = await syncPlayerBatch(dbPages, 1, { fetchImpl: paged, now: new Date("2026-04-01T20:00:00.000Z"), batchSize: 5 });
+check("lists every page in the agreed-date window", listPages === 2 && pagedResult.imported === 1);
+
+if (failures) {
+  console.error(`${failures} dartcounter sync test(s) failed`);
+  process.exit(1);
+}
+console.log("dartcounter sync tests passed");

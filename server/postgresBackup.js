@@ -73,6 +73,8 @@ export function snapshotPayload(db) {
       injuryCovers: db.injuryCovers || [],
       vacantSlots: db.vacantSlots || [],
       sheetsExport: db.sheetsExport || { key: "", createdAt: "", createdById: null },
+      dartcounterConnections: db.dartcounterConnections || [],
+      dartcounterMatches: db.dartcounterMatches || [],
     })
   );
 }
