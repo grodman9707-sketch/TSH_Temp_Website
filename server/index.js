@@ -5,8 +5,41 @@ import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { getPdcTicker, warmPdcTicker } from "./pdcTicker.js";
 import { roundRobinWeeks, addDays, pairingKey } from "./season.js";
+import { fillMissingRosterByes } from "./rosterFixtures.js";
+import { giveHarleyWeekOneToJamie } from "./harleyWeekOne.js";
+import { alignLaggingDivisionWeeks } from "./fixtureCalendar.js";
+import {
+  applyHolidayHold,
+  holidayHoldNotice,
+  holidayPlayError,
+  isHolidayHoldDate,
+  skipHolidayHoldDate,
+  HOLIDAY_HOLD_ERROR,
+} from "./holidayHold.js";
+import { divisionReview } from "./divisionReview.js";
+import { standingsForLeague } from "./standings.js";
+import { injuredLeagueIds, isInjuredIn } from "./injury.js";
+import { leagueHighlights } from "./leagueHighlights.js";
 import { fixturePublishMeta, fixtureReleaseAt, isFixtureReleased, releasedFixtures } from "./fixtureRelease.js";
-import { runDueNotifications, sendEmail, emailConfigStatus } from "./notifications.js";
+import { awardByeWin, awardDueByeWins, clearByeAward } from "./byeAward.js";
+import { appendStaffLog, staffLogPayload } from "./staffLog.js";
+import { runDueNotifications, sendEmail, deliverNotification, alertsConfigStatus, matchChatDeliveries, statsActionDeliveries, statsAlertsFor } from "./notifications.js";
+import { sendSms } from "./sms.js";
+import { normalizeE164, issuePhoneVerification, verifyPhoneCode, clearPhone, blankAlertPrefs } from "./phone.js";
+import { parsePushSubscription, upsertPushSubscription, removePushSubscription, pushClientConfig, sendWebPush } from "./webpush.js";
+import {
+  CHAT_MAX_MESSAGES,
+  chatPhase,
+  sweepMatchChats,
+  cleanChatBody,
+  canViewFixtureChat,
+  canPostFixtureChat,
+  messagesForFixture,
+  unreadForUser,
+  markChatRead,
+  chatEmailDue,
+  noteChatEmail,
+} from "./fixtureChat.js";
 import { wallStringToUtc, isValidTimeZone, defaultTimezoneForRegional } from "./timezones.js";
 import { EXTRACT_STAT_FIELDS, hasNumericExtracted, overlayExtractedStats } from "../public/ocrParse.js";
 import { airtableConfigured, backupOverview, loadPostgresSnapshot, postgresConfigured, runOffsiteSync, scheduleOffsiteSync } from "./offsite.js";
@@ -33,6 +66,32 @@ import {
   publicDartcounter,
   syncPlayerBatch,
 } from "./dartcounterSync.js";
+import {
+  acceptPartner,
+  balanceTournamentTeams,
+  clearPartner,
+  createTournament,
+  declinePartner,
+  deleteTournament,
+  drawTournamentPartners,
+  findTournament,
+  generateTournamentBracket,
+  listTournaments,
+  publicTournament,
+  recordTournamentResult,
+  requestPartner,
+  saveAvgPools,
+  saveTournamentTeams,
+  swapTournamentTeams,
+  setTournamentThirdPlace,
+  hideHomePodium,
+  signupTournament,
+  tournamentNewsCopy,
+  tournamentTabBubble,
+  updateTournament,
+  withdrawTournament,
+} from "./tournaments.js";
+import { homePodium } from "./podium.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, "..");
@@ -226,14 +285,44 @@ function readDb() {
   if (!Array.isArray(db.adminProfiles)) db.adminProfiles = [];
   if (!Array.isArray(db.leagueRequests)) db.leagueRequests = [];
   ensureDartcounterCollections(db);
+  if (!Array.isArray(db.matchChats)) db.matchChats = [];
+  if (!Array.isArray(db.matchChatReads)) db.matchChatReads = [];
+  if (!Array.isArray(db.tournaments)) db.tournaments = [];
   return db;
 }
 function writeDb(db) {
+  sweepMatchChats(db);
   writeJson(dbPath, db);
   scheduleOffsiteSync(() => readDb());
 }
+// One save at a time. A request used to read the file, wait on the body or
+// an email, then write an older copy and wipe a league-change request that
+// had already been emailed.
+let dbQueue = Promise.resolve();
+function enqueueDb(task) {
+  const run = dbQueue.then(() => task());
+  dbQueue = run.then(
+    () => {},
+    () => {}
+  );
+  return run;
+}
+function recordStaff(db, actor, action, extra = {}) {
+  appendStaffLog(db, actor, { action, ...extra });
+}
 function publicUser(u, db) {
-  const { password, avatarFile, passwordReset, tokenCipher, ...rest } = u;
+  const {
+    password,
+    avatarFile,
+    passwordReset,
+    tokenCipher,
+    phoneVerifyCode,
+    phoneVerifyExpiresAt,
+    phoneVerifyAttempts,
+    phoneVerifySentAt,
+    pushSubscriptions,
+    ...rest
+  } = u;
   const leagueIds = userLeagueIds(u);
   const adminIds = adminLeagueIds(u);
   const roles = userRoles(u);
@@ -253,11 +342,20 @@ function publicUser(u, db) {
       : [],
     hasAvatar: Boolean(avatarFile),
     avatarUrl: avatarFile ? `/api/users/${u.id}/avatar?v=${encodeURIComponent(u.avatarUpdatedAt || "1")}` : "",
-    notifyPrefs: { email: u.notifyPrefs?.email !== false },
+    phone: u.phone || "",
+    phoneVerifiedAt: u.phoneVerifiedAt || null,
+    pushDeviceCount: Array.isArray(pushSubscriptions) ? pushSubscriptions.length : 0,
+    notifyPrefs: {
+      email: u.notifyPrefs?.email !== false,
+      sms: u.notifyPrefs?.sms === true,
+      push: u.notifyPrefs?.push === true,
+    },
     timezone: u.timezone || "",
     hasPendingApplication: db ? userHasPendingApplication(db, u.id) : false,
     fullyPlaced: db ? isFullyPlaced(db, u) : false,
     leagues: db ? userLeagueSummaries(db, u) : [],
+    injuredLeagueIds: injuredLeagueIds(u),
+    injuredLeagues: db ? userLeagueSummaries(db, u).filter((league) => isInjuredIn(u, league.id)) : [],
     openJoinRegional: db ? openJoinRegional(db, u) : null,
     openJoinRegionals: db ? openJoinRegionals(db, u) : [],
     pendingLeagueRequests: db ? pendingLeagueRequestsForUser(db, u.id) : [],
@@ -527,7 +625,7 @@ function normalizeStaffEmail(value) {
 }
 function managesLeague(u, leagueId) {
   if (!u) return false;
-  if (canOverride(u)) return true;
+  if (isOwner(u) || isHeadAdmin(u)) return true;
   return isDivisionAdmin(u) && adminLeagueIds(u).includes(Number(leagueId));
 }
 function ownerCount(db) {
@@ -540,6 +638,41 @@ function divisionName(league) {
   const raw = String(league?.name || "").trim();
   const m = raw.match(/^League\s+(\d+)$/i);
   return m ? `Division ${m[1]}` : raw;
+}
+function divisionPlayerCard(user) {
+  const name = String(user?.name || "").trim();
+  const nickname = String(user?.nickname || "").trim();
+  return {
+    id: user.id,
+    name,
+    nickname,
+    hasAvatar: Boolean(user.avatarFile),
+    avatarUrl: user.avatarFile ? `/api/users/${user.id}/avatar?v=${encodeURIComponent(user.avatarUpdatedAt || "1")}` : "",
+  };
+}
+function divisionRosters(db) {
+  return (db.leagues || [])
+    .slice()
+    .sort(compareLeagueOrder)
+    .map((league) => {
+      const regional = (db.regionals || []).find((item) => item.id === league.regionalId) || null;
+      const players = (db.users || [])
+        .filter((user) => inLeague(user, league.id))
+        .map(divisionPlayerCard)
+        .sort((a, b) => {
+          const left = a.name || a.nickname || "Player";
+          const right = b.name || b.nickname || "Player";
+          return left.localeCompare(right) || a.id - b.id;
+        });
+      return {
+        id: league.id,
+        name: divisionName(league),
+        title: leagueTitle(db, league),
+        regionalSlug: regional?.slug || "",
+        href: regional ? `/regionals/${regional.slug}/leagues/${league.id}` : "",
+        players,
+      };
+    });
 }
 const INTERNATIONAL_DIVISION_LADDER = ["Division 1", "Division 2", "Division 3", "Division 4", "Division 5", "Division 6"];
 const INTERNATIONAL_REGIONAL_ID = 3;
@@ -858,6 +991,10 @@ function wipeLeague(db, leagueId) {
   const beforeFixtures = (db.fixtures || []).length;
   db.fixtures = (db.fixtures || []).filter((f) => Number(f.leagueId) !== id);
   if ((db.fixtures || []).length !== beforeFixtures) changed = true;
+  if (Array.isArray(db.vacantSlots) && db.vacantSlots.some((slot) => Number(slot.leagueId) === id)) {
+    dropLeagueVacancies(db, id);
+    changed = true;
+  }
   for (const row of [...(db.applications || []), ...(db.leagueRequests || []), ...(db.approvals || [])]) {
     if (Number(row.leagueId) === id) {
       row.leagueId = null;
@@ -1017,6 +1154,7 @@ function userLeagueSummaries(db, u) {
       title: leagueTitle(db, league || { name: "League", regionalId: 0 }),
       regionalId: league?.regionalId || null,
       regionalName: regional?.fullTitle || regional?.name || "",
+      injured: isInjuredIn(u, id),
     };
   });
 }
@@ -1028,9 +1166,15 @@ function pendingLeagueRequests(db, userId, kind) {
 function isDropAllRequest(r) {
   return r?.kind === "drop" && (r.scope === "all" || r.leagueId == null || r.leagueId === "");
 }
+function isInjuryAllRequest(r) {
+  return r?.kind === "injury" && (r.scope === "all" || r.leagueId == null || r.leagueId === "");
+}
+function isAllLeaguesRequest(r) {
+  return isDropAllRequest(r) || isInjuryAllRequest(r);
+}
 function publicLeagueRequest(r, db) {
   const player = db.users.find((x) => x.id === r.userId);
-  const dropAll = isDropAllRequest(r);
+  const dropAll = isAllLeaguesRequest(r);
   const league = !dropAll && r.leagueId ? db.leagues.find((l) => l.id === Number(r.leagueId)) : null;
   const regional = r.regionalId ? db.regionals.find((x) => x.id === Number(r.regionalId)) : null;
   return {
@@ -1038,12 +1182,13 @@ function publicLeagueRequest(r, db) {
     kind: r.kind,
     userId: r.userId,
     playerName: player?.nickname || player?.name || "Player",
+    playerEmail: player?.email || "",
     playerAvg: player?.avg ?? "",
     regionalId: r.regionalId || null,
     regionalName: regional?.fullTitle || regional?.name || "",
     leagueId: dropAll ? null : r.leagueId || null,
     leagueTitle: dropAll ? "all leagues" : league ? leagueTitle(db, league) : "",
-    scope: dropAll ? "all" : r.kind === "drop" ? "one" : "",
+    scope: dropAll ? "all" : r.kind === "drop" || r.kind === "injury" ? "one" : "",
     status: r.status,
     createdAt: r.createdAt,
     note: r.note || "",
@@ -1084,11 +1229,23 @@ function resolveMatchingLeagueRequests(db, u) {
       r.resolvedAt = new Date().toISOString();
       changed = true;
     }
+    if (r.kind === "injury") {
+      const wanted = isInjuryAllRequest(r) ? [...leagues] : [Number(r.leagueId)];
+      const covered = wanted.length > 0 && wanted.every((id) => isInjuredIn(u, id) || !leagues.has(id));
+      if (covered) {
+        r.status = "done";
+        r.resolvedAt = new Date().toISOString();
+        changed = true;
+      }
+    }
   }
   return changed;
 }
 function visibleLeagueRequests(db, user) {
-  const pending = (db.leagueRequests || []).filter((r) => r.status === "pending");
+  const pending = (db.leagueRequests || [])
+    .filter((r) => r.status === "pending")
+    .slice()
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || Number(b.id) - Number(a.id));
   if (canOverride(user)) return pending.map((r) => publicLeagueRequest(r, db));
   const leagues = scopedLeagues(db, user);
   const regionals = new Set(leagues.map((l) => l.regionalId));
@@ -1096,29 +1253,31 @@ function visibleLeagueRequests(db, user) {
   return pending
     .filter((r) => {
       if (r.kind === "join") return regionals.has(Number(r.regionalId));
-      if (isDropAllRequest(r)) return true;
+      if (isAllLeaguesRequest(r)) return true;
       return leagueIds.has(Number(r.leagueId));
     })
     .map((r) => publicLeagueRequest(r, db));
 }
+function leagueRequestPhrase(request) {
+  if (request.kind === "join") return `join a second league (${htmlEsc(request.regionalName || "the other regional")})`;
+  const injury = request.kind === "injury";
+  if (request.scope === "all") return injury ? "join the injured list for all leagues and open a vacancy for their fixtures" : "withdraw from all leagues";
+  const league = htmlEsc(request.leagueTitle || "a league");
+  return injury ? `join the injured list for ${league} and open a vacancy for their fixtures` : `withdraw from ${league}`;
+}
 function leagueRequestEmail(staff, request, player) {
   const name = htmlEsc(player?.nickname || player?.name || "A player");
-  const detail =
-    request.kind === "join"
-      ? `join a second league (${htmlEsc(request.regionalName || "the other regional")})`
-      : request.scope === "all"
-        ? "withdraw from all leagues"
-        : `withdraw from ${htmlEsc(request.leagueTitle || "a league")}`;
+  const detail = leagueRequestPhrase(request);
+  const subjectAction =
+    request.kind === "join" ? "join a second league" : request.kind === "injury" ? "join the injured list" : request.scope === "all" ? "withdraw from all leagues" : "withdraw from a league";
   return {
     to: staff.email,
-    subject: `${player?.nickname || player?.name || "A player"} wants to ${
-      request.kind === "join" ? "join a second league" : request.scope === "all" ? "withdraw from all leagues" : "withdraw from a league"
-    }`,
+    subject: `${player?.nickname || player?.name || "A player"} wants to ${subjectAction}`,
     html:
       `<p>Hi ${htmlEsc(staff.nickname || staff.name || "there")},</p>` +
       `<p><b>${name}</b> asked to ${detail}.</p>` +
       (request.note ? `<p>Note: ${htmlEsc(request.note)}</p>` : "") +
-      `<p>Open <b>Admin</b> to place or unplace them.</p>` +
+      `<p>Open <b>Admin</b> to place them, unplace them, or put them on the injured list.</p>` +
       `<p>— TSH Darts League</p>`,
     userId: staff.id,
     type: "league_request",
@@ -1147,6 +1306,7 @@ function unplaceUserFromLeagues(u, leagueId) {
   const next = leagueId ? ids.filter((id) => id !== leagueId) : [];
   u.leagueIds = next;
   u.leagueId = next[0] || null;
+  u.injuredLeagueIds = injuredLeagueIds(u);
 }
 function placeUserInLeague(db, u, league) {
   const regional = (db.regionals || []).find((r) => Number(r.id) === Number(league.regionalId));
@@ -1167,7 +1327,523 @@ function placeUserInLeague(db, u, league) {
   next.push(league.id);
   u.leagueIds = next;
   u.leagueId = next[0] || null;
+  u.injuredLeagueIds = injuredLeagueIds(u);
   return null;
+}
+function vacantSeatKey(seat) {
+  const side = seat?.side === "away" ? "away" : "home";
+  return `${Number(seat?.fixtureId)}:${side}`;
+}
+function vacantPlayerKey(slot) {
+  const uid = Number(slot?.userId);
+  const who = uid ? `id:${uid}` : `name:${normIdent(slot?.name)}`;
+  return `${Number(slot?.leagueId)}:${who}`;
+}
+function ensureVacantSlots(db) {
+  if (!Array.isArray(db.vacantSlots)) db.vacantSlots = [];
+  const ordered = db.vacantSlots
+    .slice()
+    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || Number(a.id) - Number(b.id));
+  const groups = new Map();
+  const next = [];
+  const seenSeat = new Set();
+  for (const slot of ordered) {
+    const key = vacantPlayerKey(slot);
+    let target = groups.get(key);
+    if (!target) {
+      target = {
+        id: slot.id,
+        leagueId: Number(slot.leagueId),
+        userId: Number(slot.userId) || null,
+        name: slot.name || "Player",
+        createdAt: slot.createdAt || "",
+        seats: [],
+      };
+      target.rosterOnly = Boolean(slot.rosterOnly);
+      groups.set(key, target);
+      next.push(target);
+    } else if (!target.name && slot.name) {
+      target.name = slot.name;
+    }
+    if (slot.rosterOnly) target.rosterOnly = true;
+    for (const seat of slot.seats || []) {
+      const side = seat?.side === "away" ? "away" : seat?.side === "home" ? "home" : "";
+      if (!side) continue;
+      const unique = `${Number(slot.leagueId)}:${vacantSeatKey({ ...seat, side })}`;
+      if (seenSeat.has(unique)) continue;
+      seenSeat.add(unique);
+      target.seats.push({ fixtureId: Number(seat.fixtureId), side, played: Boolean(seat.played) });
+    }
+  }
+  db.vacantSlots = next.filter((slot) => (slot.seats || []).length || slot.rosterOnly);
+}
+function freshFixtureNotify() {
+  return { newHomeAt: null, newAwayAt: null, weekHomeAt: null, weekAwayAt: null, remind30At: null };
+}
+function fixtureSideForUser(fixture, userId) {
+  const id = Number(userId);
+  if (Number(fixture?.homeId) === id) return "home";
+  if (Number(fixture?.awayId) === id) return "away";
+  return null;
+}
+function otherFixtureSide(side) {
+  return side === "home" ? "away" : "home";
+}
+function fixtureSidePlayerId(fixture, side) {
+  return side === "home" ? fixture?.homeId : fixture?.awayId;
+}
+function vacantSeatHolds(db, fixtureId, side) {
+  const id = Number(fixtureId);
+  return (db.vacantSlots || []).some((slot) =>
+    (slot.seats || []).some((seat) => Number(seat.fixtureId) === id && seat.side === side)
+  );
+}
+function forgetFixtureSeats(db, fixtureIds) {
+  if (!Array.isArray(db.vacantSlots) || !fixtureIds?.length) return;
+  const drop = new Set(fixtureIds.map(Number));
+  for (const slot of db.vacantSlots) {
+    slot.seats = (slot.seats || []).filter((seat) => !drop.has(Number(seat.fixtureId)));
+    if ((slot.seats || []).length) continue;
+    const player = (db.users || []).find((u) => Number(u.id) === Number(slot.userId));
+    if (slot.rosterOnly || (player && isInjuredIn(player, slot.leagueId))) slot.rosterOnly = true;
+  }
+  db.vacantSlots = db.vacantSlots.filter((slot) => (slot.seats || []).length || slot.rosterOnly);
+}
+function dropLeagueVacancies(db, leagueId) {
+  if (!Array.isArray(db.vacantSlots)) return;
+  db.vacantSlots = db.vacantSlots.filter((slot) => Number(slot.leagueId) !== Number(leagueId));
+}
+function releaseOpenMatch(fixture) {
+  clearResultSubmission(fixture);
+  clearMatchStats(fixture);
+  fixture.proposedDate = "";
+  fixture.proposedTime = "";
+  fixture.proposedBy = null;
+  fixture.proposedAt = null;
+  fixture.agreedAt = null;
+  fixture.scheduleStatus = null;
+  fixture.startAt = null;
+  fixture.proposedTz = "";
+  fixture.time = "";
+  if (fixture.weekStart) fixture.date = fixture.weekStart;
+  fixture.skipVisitorAccept = false;
+  fixture.resubmitRequest = null;
+  fixture.confirmedBy = null;
+  fixture.confirmedAt = null;
+  fixture.byeAwarded = false;
+  fixture.byeAwardedAt = null;
+  fixture.bye = true;
+  fixture.status = "bye";
+  fixture.notify = freshFixtureNotify();
+}
+function undoByeAward(fixture) {
+  if (!clearByeAward(fixture)) return false;
+  clearMatchStats(fixture);
+  return true;
+}
+function rememberVacatedSeat(byLeague, leagueId, seat) {
+  const lid = Number(leagueId);
+  const bucket = byLeague.get(lid) || [];
+  bucket.push(seat);
+  byLeague.set(lid, bucket);
+}
+function vacatePlayerFixtures(db, user, leagueId) {
+  ensureVacantSlots(db);
+  const uid = Number(user?.id);
+  const onlyLeague = Number(leagueId) || 0;
+  const byLeague = new Map();
+  const dropped = [];
+  const label = user.nickname || user.name || "Player";
+  for (const fixture of db.fixtures || []) {
+    const side = fixtureSideForUser(fixture, uid);
+    if (!side) continue;
+    if (onlyLeague && Number(fixture.leagueId) !== onlyLeague) continue;
+    if (fixture.status === "played") {
+      // The score stays on this fixture, so a move still shows on the new
+      // table until the seat is filled. The next player inherits every
+      // decided result on the spot, back to week 1.
+      if (side === "home") fixture.homeArchiveName = label;
+      else fixture.awayArchiveName = label;
+      rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: true });
+      continue;
+    }
+    const otherSide = otherFixtureSide(side);
+    const otherId = fixtureSidePlayerId(fixture, otherSide);
+    const soloBye = !otherId && !vacantSeatHolds(db, fixture.id, otherSide) && (fixture.bye || fixture.status === "bye");
+    if (!otherId && !vacantSeatHolds(db, fixture.id, otherSide) && !soloBye) {
+      removeUpload(shotFile(fixture, 1));
+      removeUpload(shotFile(fixture, 2));
+      dropped.push(fixture.id);
+      continue;
+    }
+    releaseOpenMatch(fixture);
+    if (side === "home") fixture.homeId = null;
+    else fixture.awayId = null;
+    rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: false });
+  }
+  if (dropped.length) {
+    const gone = new Set(dropped);
+    db.fixtures = db.fixtures.filter((fixture) => !gone.has(fixture.id));
+    forgetFixtureSeats(db, dropped);
+  }
+  let byes = 0;
+  for (const [lid, seats] of byLeague) {
+    if (!seats.length) continue;
+    const existing = db.vacantSlots.find((slot) => Number(slot.leagueId) === Number(lid) && Number(slot.userId) === uid);
+    const added = [];
+    if (existing) {
+      const seen = new Set((existing.seats || []).map((seat) => vacantSeatKey(seat)));
+      for (const seat of seats) {
+        const key = vacantSeatKey(seat);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        existing.seats.push(seat);
+        added.push(seat);
+      }
+      if (label && existing.name === "Player") existing.name = label;
+    } else {
+      db.vacantSlots.push({
+        id: nextId(db.vacantSlots),
+        leagueId: lid,
+        userId: uid,
+        name: label,
+        createdAt: new Date().toISOString(),
+        seats,
+      });
+      added.push(...seats);
+    }
+    byes += added.filter((seat) => !seat.played).length;
+  }
+  return byes;
+}
+function rememberInjuryHold(fixture, userId, side) {
+  if (!Array.isArray(fixture.injuryHolds)) fixture.injuryHolds = [];
+  const uid = Number(userId);
+  const which = side === "away" ? "away" : "home";
+  if (fixture.injuryHolds.some((hold) => Number(hold.userId) === uid && hold.side === which)) return;
+  fixture.injuryHolds.push({ userId: uid, side: which });
+}
+function sitOutInjuredFixtures(db, user, leagueId) {
+  const uid = Number(user?.id);
+  const only = Number(leagueId) || 0;
+  for (const fixture of db.fixtures || []) {
+    const side = fixtureSideForUser(fixture, uid);
+    if (!side) continue;
+    if (only && Number(fixture.leagueId) !== only) continue;
+    if (fixture.status === "played") continue;
+    rememberInjuryHold(fixture, uid, side);
+  }
+  // Their fixtures become a vacancy. They stay in the division.
+  const byes = vacatePlayerFixtures(db, user, only);
+  ensureInjuryVacancy(db, user, only);
+  return byes;
+}
+function ensureInjuryVacancy(db, user, leagueId) {
+  const lid = Number(leagueId) || 0;
+  if (!lid) return;
+  ensureVacantSlots(db);
+  const uid = Number(user?.id);
+  if (db.vacantSlots.some((slot) => Number(slot.userId) === uid && Number(slot.leagueId) === lid)) return;
+  db.vacantSlots.push({
+    id: nextId(db.vacantSlots),
+    leagueId: lid,
+    userId: uid,
+    name: user?.nickname || user?.name || "Player",
+    createdAt: new Date().toISOString(),
+    seats: [],
+    rosterOnly: true,
+  });
+}
+function injuryCovered(db, userId, leagueId) {
+  return (db.injuryCovers || []).some(
+    (cover) => Number(cover.userId) === Number(userId) && Number(cover.leagueId) === Number(leagueId)
+  );
+}
+function noteInjuryCover(db, slot, coveredById) {
+  if (!slot) return;
+  const player = (db.users || []).find((u) => Number(u.id) === Number(slot.userId));
+  if (!player || !isInjuredIn(player, slot.leagueId)) return;
+  if (!Array.isArray(db.injuryCovers)) db.injuryCovers = [];
+  if (injuryCovered(db, slot.userId, slot.leagueId)) return;
+  db.injuryCovers.push({
+    userId: Number(slot.userId),
+    leagueId: Number(slot.leagueId),
+    coveredById: Number(coveredById) || null,
+    at: new Date().toISOString(),
+  });
+}
+function clearInjuryCovers(db, userId, leagueId) {
+  if (!Array.isArray(db.injuryCovers)) return;
+  const uid = Number(userId);
+  const only = Number(leagueId) || 0;
+  db.injuryCovers = db.injuryCovers.filter((cover) => {
+    if (Number(cover.userId) !== uid) return true;
+    if (only && Number(cover.leagueId) !== only) return true;
+    return false;
+  });
+}
+function seatsFromInjuryHolds(db, userId, leagueId) {
+  const seats = [];
+  for (const fixture of db.fixtures || []) {
+    if (Number(fixture.leagueId) !== Number(leagueId)) continue;
+    const holds = Array.isArray(fixture.injuryHolds) ? fixture.injuryHolds : [];
+    for (const hold of holds) {
+      if (Number(hold.userId) !== Number(userId)) continue;
+      const side = hold.side === "away" ? "away" : "home";
+      seats.push({ fixtureId: fixture.id, side, played: fixture.status === "played" });
+    }
+  }
+  return seats;
+}
+// Injured players keep their division place and open one spot. A later
+// fixture rebuild used to drop that spot. Recreate it unless someone already
+// took it over.
+function syncInjuryVacancies(db) {
+  ensureVacantSlots(db);
+  if (!Array.isArray(db.injuryCovers)) db.injuryCovers = [];
+  let changed = false;
+  const injuredKeys = new Set();
+  for (const user of db.users || []) {
+    for (const leagueId of injuredLeagueIds(user)) {
+      injuredKeys.add(`${Number(user.id)}:${Number(leagueId)}`);
+      if (injuryCovered(db, user.id, leagueId)) continue;
+      const seats = seatsFromInjuryHolds(db, user.id, leagueId);
+      let slot = db.vacantSlots.find((item) => Number(item.userId) === Number(user.id) && Number(item.leagueId) === Number(leagueId));
+      if (!slot) {
+        slot = {
+          id: nextId(db.vacantSlots),
+          leagueId: Number(leagueId),
+          userId: Number(user.id),
+          name: user.nickname || user.name || "Player",
+          createdAt: new Date().toISOString(),
+          seats: [],
+          rosterOnly: seats.length === 0,
+        };
+        db.vacantSlots.push(slot);
+        changed = true;
+      }
+      if (seats.length) {
+        const seen = new Set((slot.seats || []).map((seat) => vacantSeatKey(seat)));
+        for (const seat of seats) {
+          const key = vacantSeatKey(seat);
+          if (seen.has(key)) continue;
+          if (!Array.isArray(slot.seats)) slot.seats = [];
+          slot.seats.push(seat);
+          seen.add(key);
+          changed = true;
+        }
+        if (slot.rosterOnly) {
+          slot.rosterOnly = false;
+          changed = true;
+        }
+      } else if (!(slot.seats || []).length && !slot.rosterOnly) {
+        slot.rosterOnly = true;
+        changed = true;
+      }
+    }
+  }
+  const nextCovers = db.injuryCovers.filter((cover) => injuredKeys.has(`${Number(cover.userId)}:${Number(cover.leagueId)}`));
+  if (nextCovers.length !== db.injuryCovers.length) {
+    db.injuryCovers = nextCovers;
+    changed = true;
+  }
+  return changed;
+}
+function dropInjuryHold(fixture, userId, side) {
+  if (!Array.isArray(fixture?.injuryHolds)) return;
+  const uid = Number(userId);
+  const which = side === "away" ? "away" : "home";
+  fixture.injuryHolds = fixture.injuryHolds.filter((hold) => !(Number(hold.userId) === uid && hold.side === which));
+  if (!fixture.injuryHolds.length) delete fixture.injuryHolds;
+}
+function releaseInjuryVacancies(db, user, leagueId) {
+  ensureVacantSlots(db);
+  const uid = Number(user?.id);
+  const only = Number(leagueId) || 0;
+  db.vacantSlots = db.vacantSlots.filter((slot) => {
+    if (Number(slot.userId) !== uid) return true;
+    if (only && Number(slot.leagueId) !== only) return true;
+    return false;
+  });
+}
+function restoreInjuryHolds(db, user, leagueId) {
+  const uid = Number(user?.id);
+  const only = Number(leagueId) || 0;
+  let restored = 0;
+  for (const fixture of db.fixtures || []) {
+    if (only && Number(fixture.leagueId) !== only) continue;
+    const holds = Array.isArray(fixture.injuryHolds) ? fixture.injuryHolds : [];
+    const mine = holds.filter((hold) => Number(hold.userId) === uid);
+    if (!mine.length) continue;
+    if (fixture.byeAwarded) undoByeAward(fixture);
+    if (fixture.status !== "played") {
+      for (const hold of mine) {
+        const side = hold.side === "away" ? "away" : "home";
+        const current = side === "home" ? fixture.homeId : fixture.awayId;
+        if (current && Number(current) !== uid) continue;
+        if (side === "home") fixture.homeId = uid;
+        else fixture.awayId = uid;
+        restored += 1;
+      }
+      const homeId = Number(fixture.homeId) || 0;
+      const awayId = Number(fixture.awayId) || 0;
+      if (homeId && awayId) {
+        fixture.bye = false;
+        if (fixture.status === "bye") fixture.status = "scheduled";
+        fixture.notify = freshFixtureNotify();
+      } else {
+        fixture.bye = true;
+        fixture.status = "bye";
+      }
+    }
+    fixture.injuryHolds = holds.filter((hold) => Number(hold.userId) !== uid);
+    if (!fixture.injuryHolds.length) delete fixture.injuryHolds;
+  }
+  return restored;
+}
+function injuryLeagueIds(user, leagueId) {
+  const placed = userLeagueIds(user);
+  if (!placed.length) return { error: "That player is not in a division" };
+  const requested = Number(leagueId) || 0;
+  if (!requested) return { ids: placed };
+  if (!placed.includes(requested)) return { error: "Player is not in that league" };
+  return { ids: [requested] };
+}
+function markPlayerInjured(db, user, leagueId) {
+  const picked = injuryLeagueIds(user, leagueId);
+  if (picked.error) return picked;
+  const already = new Set(injuredLeagueIds(user));
+  const next = picked.ids.filter((id) => !already.has(id));
+  if (!next.length) return { already: true, byes: 0, leagueIds: [] };
+  user.injuredLeagueIds = [...already, ...next];
+  let byes = 0;
+  for (const id of next) {
+    clearInjuryCovers(db, user.id, id);
+    byes += sitOutInjuredFixtures(db, user, id);
+  }
+  return { byes, leagueIds: next };
+}
+function clearPlayerInjury(db, user, leagueId) {
+  const current = injuredLeagueIds(user);
+  const requested = Number(leagueId) || 0;
+  const ids = requested ? current.filter((id) => id === requested) : current.slice();
+  if (!ids.length) return { error: "That player is not on the injured list" };
+  const drop = new Set(ids);
+  user.injuredLeagueIds = current.filter((id) => !drop.has(id));
+  let restored = 0;
+  for (const id of ids) {
+    clearInjuryCovers(db, user.id, id);
+    releaseInjuryVacancies(db, user, id);
+    restored += restoreInjuryHolds(db, user, id);
+  }
+  return { restored, leagueIds: ids };
+}
+function writeFixtureSide(fixture, side, userId) {
+  if (side === "home") {
+    fixture.homeId = userId;
+    fixture.homeArchiveName = "";
+  } else {
+    fixture.awayId = userId;
+    fixture.awayArchiveName = "";
+  }
+}
+function seatCountsAsPlayed(db, seat) {
+  if (seat?.played) return true;
+  const fixture = (db.fixtures || []).find((item) => Number(item.id) === Number(seat?.fixtureId));
+  return Boolean(fixture && fixture.status === "played");
+}
+function claimVacantSeat(db, user, leagueId) {
+  ensureVacantSlots(db);
+  const lid = Number(leagueId);
+  const mine = db.vacantSlots.filter((slot) => Number(slot.leagueId) === lid && Number(slot.userId) === Number(user.id));
+  const pool = mine.length ? mine : db.vacantSlots.filter((slot) => Number(slot.leagueId) === lid);
+  const slot = pool
+    .slice()
+    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || Number(a.id) - Number(b.id))[0];
+  if (!slot) return null;
+  let matches = 0;
+  let playedRenamed = 0;
+  const samePlayer = Number(user.id) === Number(slot.userId);
+  for (const seat of slot.seats || []) {
+    const fixture = (db.fixtures || []).find((item) => Number(item.id) === Number(seat.fixtureId));
+    if (!fixture || Number(fixture.leagueId) !== lid) continue;
+    if (seat.side !== "home" && seat.side !== "away") continue;
+    // A 5–0 already on the table stays. The player filling the empty side
+    // takes that loss (or win) so the division's games played match back to
+    // week 1. A bye that has not been awarded yet is still their match.
+    const awardedToOpenSide = Boolean(fixture.byeAwarded && fixture.status === "played" && !seat.played);
+    if (fixture.byeAwarded && seat.played) {
+      fixture.byeAwarded = false;
+      fixture.byeAwardedAt = null;
+    }
+    if (awardedToOpenSide || ((seat.played || fixture.status === "played") && !fixture.byeAwarded)) {
+      writeFixtureSide(fixture, seat.side, user.id);
+      // The scoreline stays, so the win or loss moves with the legs. Average,
+      // 180s, checkout, and visit bands from the player who left do not move.
+      // The same player taking their seat back keeps those stats. The
+      // opponent's side is left untouched.
+      if (!samePlayer) clearSidePerformance(fixture, seat.side);
+      dropInjuryHold(fixture, slot.userId, seat.side);
+      playedRenamed += 1;
+      continue;
+    }
+    writeFixtureSide(fixture, seat.side, user.id);
+    const opponentId = fixtureSidePlayerId(fixture, otherFixtureSide(seat.side));
+    if (opponentId) {
+      fixture.bye = false;
+      if (fixture.status === "bye" || fixture.status === "scheduled") fixture.status = "scheduled";
+      fixture.notify = freshFixtureNotify();
+    } else {
+      fixture.bye = true;
+      fixture.status = "bye";
+    }
+    dropInjuryHold(fixture, slot.userId, seat.side);
+    matches += 1;
+  }
+  const filledChair = matches > 0 || playedRenamed > 0 || (Boolean(slot.rosterOnly) && !(slot.seats || []).length);
+  if (filledChair) noteInjuryCover(db, slot, user.id);
+  db.vacantSlots = db.vacantSlots.filter((item) => item.id !== slot.id);
+  if (!matches && !playedRenamed) return null;
+  return { replacedName: slot.name || "Player", matches, playedRenamed, leagueId: lid };
+}
+function clearSidePerformance(fixture, side) {
+  const prefix = side === "home" ? "home" : "away";
+  fixture[`${prefix}Avg`] = 0;
+  fixture[`${prefix}Checkout`] = 0;
+  fixture[`${prefix}BestLeg`] = null;
+  for (const band of [60, 80, 100, 120, 140, 160, 180]) fixture[`${prefix}${band}`] = 0;
+  fixture[`${prefix}OneEighties`] = 0;
+  if (prefix === "home") fixture.home180 = 0;
+  else fixture.away180 = 0;
+  const home180s = Number(fixture.home180 || fixture.homeOneEighties) || 0;
+  const away180s = Number(fixture.away180 || fixture.awayOneEighties) || 0;
+  fixture.oneEighties = home180s + away180s;
+  fixture.topCheckout = Math.max(Number(fixture.homeCheckout) || 0, Number(fixture.awayCheckout) || 0);
+}
+function takenSeatPhrase(filledSeat) {
+  const open = Number(filledSeat?.matches) || 0;
+  const played = Number(filledSeat?.playedRenamed) || 0;
+  const bits = [];
+  if (open) bits.push(`${open} unplayed fixture${open === 1 ? "" : "s"}`);
+  if (played) bits.push(`${played} played result${played === 1 ? "" : "s"} (wins and losses)`);
+  return `${filledSeat?.replacedName || "Player"}'s ${bits.join(" and ") || "open seat"}`;
+}
+function publicOpenSeats(db, user) {
+  ensureVacantSlots(db);
+  return db.vacantSlots
+    .filter((slot) => managesLeague(user, slot.leagueId))
+    .slice()
+    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || Number(a.id) - Number(b.id))
+    .map((slot) => ({
+      id: slot.id,
+      leagueId: slot.leagueId,
+      userId: Number(slot.userId) || null,
+      leagueTitle: leagueTitle(db, db.leagues.find((l) => Number(l.id) === Number(slot.leagueId)) || { name: "Division", regionalId: 0 }),
+      playerName: slot.name || "Player",
+      matches: (slot.seats || []).filter((seat) => !seatCountsAsPlayed(db, seat)).length,
+      playedMatches: (slot.seats || []).filter((seat) => seatCountsAsPlayed(db, seat)).length,
+      createdAt: slot.createdAt || "",
+    }));
 }
 function isJasonJacksonAccount(u) {
   const name = normIdent(u?.name);
@@ -1205,7 +1881,10 @@ function ensureJasonJacksonOwner(db) {
       country: "",
       avatarFile: null,
       avatarUpdatedAt: null,
-      notifyPrefs: { email: true },
+      notifyPrefs: blankAlertPrefs(true),
+      phone: "",
+      phoneVerifiedAt: null,
+      pushSubscriptions: [],
       timezone: defaultTimezoneForRegional("both"),
     };
     db.users.push(jason);
@@ -1240,6 +1919,18 @@ function migrate(db) {
     db.dartcounterMatches = [];
     changed = true;
   }
+  if (!Array.isArray(db.staffLog)) {
+    db.staffLog = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.tournaments)) {
+    db.tournaments = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.vacantSlots)) {
+    db.vacantSlots = [];
+    changed = true;
+  }
   for (const u of db.users) {
     if (!("adminLeagueId" in u)) {
       u.adminLeagueId = null;
@@ -1266,7 +1957,28 @@ function migrate(db) {
       changed = true;
     }
     if (!u.notifyPrefs || typeof u.notifyPrefs !== "object") {
-      u.notifyPrefs = { email: true };
+      u.notifyPrefs = blankAlertPrefs(true);
+      changed = true;
+    } else {
+      if (u.notifyPrefs.sms !== true && u.notifyPrefs.sms !== false) {
+        u.notifyPrefs.sms = false;
+        changed = true;
+      }
+      if (u.notifyPrefs.push !== true && u.notifyPrefs.push !== false) {
+        u.notifyPrefs.push = false;
+        changed = true;
+      }
+    }
+    if (typeof u.phone !== "string") {
+      u.phone = "";
+      changed = true;
+    }
+    if (!("phoneVerifiedAt" in u)) {
+      u.phoneVerifiedAt = null;
+      changed = true;
+    }
+    if (!Array.isArray(u.pushSubscriptions)) {
+      u.pushSubscriptions = [];
       changed = true;
     }
     if (!u.timezone) {
@@ -1399,6 +2111,15 @@ function migrate(db) {
       }
     }
   }
+  // Jamie is already on Harley's week 1 result before the roster bye pass,
+  // so that pass does not invent a second week 1 game for him.
+  if (giveHarleyWeekOneToJamie(db)) changed = true;
+  // One pass: a roster player who is the only name missing from an existing
+  // week gets that week as a bye. Played scores are not rewritten here.
+  if (!structureState(db).rosterWeekByesFilled) {
+    if (fillMissingRosterByes(db)) changed = true;
+    if (setStructureFlag(db, "rosterWeekByesFilled")) changed = true;
+  }
   for (const f of db.fixtures) {
     if (!("screenshot1File" in f)) {
       f.screenshot1File = f.screenshotFile || null;
@@ -1455,6 +2176,28 @@ function migrate(db) {
       f.weekStart = f.date || "";
       changed = true;
     }
+    if (!("resultSubmittedBy" in f)) {
+      f.resultSubmittedBy = null;
+      f.resultSubmittedAt = null;
+      f.opponentVerifiedBy = null;
+      f.opponentVerifiedAt = null;
+      f.statsDisputeNote = "";
+      changed = true;
+    }
+    if (!("resubmitRequest" in f) || (f.resubmitRequest && typeof f.resubmitRequest !== "object")) {
+      f.resubmitRequest = null;
+      changed = true;
+    }
+    if (typeof f.staffNotice !== "string") {
+      f.staffNotice = "";
+      f.staffNoticeAt = "";
+      f.staffNoticeBy = null;
+      changed = true;
+    }
+    if (!("bye" in f)) {
+      f.bye = false;
+      changed = true;
+    }
   }
   if (ensureAdminProfiles(db)) changed = true;
   if (db.preseasonBounty || db.bountyClaims || db.bonusAwards || db.bounty) {
@@ -1470,80 +2213,74 @@ function migrate(db) {
       changed = true;
     }
   }
+  // One pass: a division regenerated a week late (Division 2, 28 Sep 2026)
+  // has its unplayed weeks pulled onto the same Sunday grid as the others.
+  // Played results are not moved. A later manual date edit is left as saved.
+  if (!structureState(db).weekGridAligned) {
+    if (alignLaggingDivisionWeeks(db.fixtures)) changed = true;
+    if (setStructureFlag(db, "weekGridAligned")) changed = true;
+  }
+  // One pass, after the week grid is aligned: unplayed rounds on or after
+  // December 21, 2026 slide forward so the next league week is January 4, 2027.
+  if (!structureState(db).holidayHold2026) {
+    if (applyHolidayHold(db.fixtures)) changed = true;
+    if (setStructureFlag(db, "holidayHold2026")) changed = true;
+  }
+  if (syncInjuryVacancies(db)) changed = true;
+  if (awardDueByeWins(db)) changed = true;
   if (changed) writeDb(db);
 }
 
-function standingsForLeague(db, leagueId) {
-  const players = db.users.filter((u) => inLeague(u, leagueId));
-  const rows = players.map((p) => {
+function publicLeagueHighlights(db) {
+  const divisions = [...(db.leagues || [])].sort(compareLeagueOrder).map((league) => {
+    const regional = db.regionals.find((item) => item.id === league.regionalId);
     return {
-      playerId: p.id,
-      name: p.name,
-      nickname: p.nickname || "",
-      hasAvatar: Boolean(p.avatarFile),
-      avg: p.avg,
-      played: 0,
-      won: 0,
-      lost: 0,
-      legsFor: 0,
-      legsAgainst: 0,
-      points: 0,
-      oneEighties: 0,
-      matchAvgSum: 0,
-      matchAvgCount: 0,
+      name: divisionName(league),
+      href: `/regionals/${regional?.slug || "international"}/leagues/${league.id}`,
+      standings: standingsForLeague(db, league.id),
+      fixtures: playerVisibleFixtures(db, (db.fixtures || []).filter((fixture) => fixture.leagueId === league.id)),
     };
   });
-  const byId = Object.fromEntries(rows.map((r) => [r.playerId, r]));
-  for (const f of db.fixtures.filter((x) => x.leagueId === leagueId && x.status === "played")) {
-    const home = byId[f.homeId];
-    const away = byId[f.awayId];
-    if (!home || !away) continue;
-    home.played += 1;
-    away.played += 1;
-    home.legsFor += f.homeLegs;
-    home.legsAgainst += f.awayLegs;
-    away.legsFor += f.awayLegs;
-    away.legsAgainst += f.homeLegs;
-    home.oneEighties += f.home180 || f.homeOneEighties || 0;
-    away.oneEighties += f.away180 || f.awayOneEighties || 0;
-    if (Number(f.homeAvg)) {
-      home.matchAvgSum += Number(f.homeAvg);
-      home.matchAvgCount += 1;
-    }
-    if (Number(f.awayAvg)) {
-      away.matchAvgSum += Number(f.awayAvg);
-      away.matchAvgCount += 1;
-    }
-    home.points += f.homeLegs;
-    away.points += f.awayLegs;
-    if (f.homeLegs > f.awayLegs) {
-      home.won += 1;
-      home.points += 2;
-      away.lost += 1;
-    } else if (f.awayLegs > f.homeLegs) {
-      away.won += 1;
-      away.points += 2;
-      home.lost += 1;
+  return leagueHighlights(divisions);
+}
+function betterSeasonMark(current, value, name) {
+  const n = Number(value) || 0;
+  const label = String(name || "").trim();
+  if (n > current.value) return { value: n, name: label };
+  if (n === current.value && n > 0 && label && (!current.name || label.localeCompare(current.name) < 0)) {
+    return { value: n, name: label };
+  }
+  return current;
+}
+function seasonStatLeaders(db) {
+  let average = { value: 0, name: "" };
+  let checkout = { value: 0, name: "" };
+  for (const fixture of db.fixtures || []) {
+    if (fixture.status !== "played") continue;
+    for (const side of ["home", "away"]) {
+      const label = fixtureSideLabel(db, fixture, side);
+      const name = label && label !== "Bye" ? label : "";
+      const avg = side === "home" ? fixture.homeAvg : fixture.awayAvg;
+      const co = side === "home" ? fixture.homeCheckout : fixture.awayCheckout;
+      average = betterSeasonMark(average, avg, name);
+      checkout = betterSeasonMark(checkout, co, name);
     }
   }
-  return rows
-    .map((r) => {
-      const { matchAvgSum, matchAvgCount, ...rest } = r;
-      return {
-        ...rest,
-        diff: r.legsFor - r.legsAgainst,
-        avg: matchAvgCount ? Math.round((matchAvgSum / matchAvgCount) * 10) / 10 : r.avg,
-      };
-    })
-    .sort((a, b) => b.points - a.points || b.diff - a.diff || b.legsFor - a.legsFor);
+  return {
+    highestAverage: Math.round(average.value * 100) / 100,
+    highestAverageName: average.name,
+    topCheckout: checkout.value,
+    highestCheckoutName: checkout.name,
+  };
 }
 function stats(db) {
   const played = db.fixtures.filter((f) => f.status === "played");
+  const leaders = seasonStatLeaders(db);
   return {
     activePlayers: db.users.filter((u) => userLeagueIds(u).length).length,
     divisions: db.leagues.length,
     total180s: played.reduce((s, f) => s + (f.home180 || f.homeOneEighties || 0) + (f.away180 || f.awayOneEighties || 0), 0),
-    topCheckout: played.reduce((m, f) => Math.max(m, f.topCheckout || 0), 0),
+    ...leaders,
   };
 }
 function shotFile(f, slot) {
@@ -1565,16 +2302,32 @@ function fixtureScheduleLabel(f) {
 function flagOn(v) {
   return v === true || v === "1" || v === "on" || v === "true";
 }
+function cleanFixtureNotice(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
 function skipsVisitorAccept(db, f) {
   return Boolean(f && flagOn(f.skipVisitorAccept));
+}
+function fixtureSideLabel(db, f, side) {
+  const id = side === "home" ? f.homeId : f.awayId;
+  const archive = side === "home" ? f.homeArchiveName : f.awayArchiveName;
+  if (id) {
+    const player = db.users.find((u) => u.id === id);
+    if (player?.name) return player.name;
+    if (archive) return archive;
+    return undefined;
+  }
+  if (f.bye || f.status === "bye" || f.byeAwarded) return "Bye";
+  return archive || undefined;
 }
 function withNames(db, f) {
   const shot1 = shotFile(f, 1);
   const shot2 = shotFile(f, 2);
   const named = {
     ...f,
-    homeName: db.users.find((u) => u.id === f.homeId)?.name,
-    awayName: db.users.find((u) => u.id === f.awayId)?.name,
+    bye: Boolean(f.bye) || f.status === "bye",
+    homeName: fixtureSideLabel(db, f, "home"),
+    awayName: fixtureSideLabel(db, f, "away"),
     homeTz: db.users.find((u) => u.id === f.homeId)?.timezone || "",
     awayTz: db.users.find((u) => u.id === f.awayId)?.timezone || "",
     leagueName: leagueTitle(db, db.leagues.find((l) => l.id === f.leagueId) || { name: "", regionalId: 0 }),
@@ -1593,10 +2346,22 @@ function withNames(db, f) {
     awayNickname: db.users.find((u) => u.id === f.awayId)?.nickname || "",
     when: fixtureScheduleLabel(f),
     extractedPending: Boolean(hasNumericExtracted(f.extractedStats) && f.status !== "played"),
-    needsConfirm: f.status !== "played" && (Boolean(shot1 && shot2) || f.status === "submitted"),
+    awaitingOpponentVerify: f.status === "pending_verify",
+    opponentVerified: Boolean(f.opponentVerifiedAt) || f.status === "submitted",
+    resultSubmittedByName: shotByName(db, f.resultSubmittedBy),
+    resubmitRequested: Boolean(f.resubmitRequest),
+    resubmitNote: f.resubmitRequest?.note || "",
+    resubmitRequestedAt: f.resubmitRequest?.requestedAt || "",
+    resubmitRequestedByName: shotByName(db, f.resubmitRequest?.requestedBy),
+    needsConfirm: f.status === "submitted",
     scheduleAcceptRequired: !skipsVisitorAccept(db, f),
     scheduleAgreed: f.scheduleStatus === "agreed" || skipsVisitorAccept(db, f),
-    canUploadScreenshots: (f.scheduleStatus === "agreed" || skipsVisitorAccept(db, f)) && f.status !== "played" && shotCount(f) < 2,
+    canUploadScreenshots:
+      (f.scheduleStatus === "agreed" || skipsVisitorAccept(db, f)) &&
+      f.status !== "played" &&
+      f.status !== "submitted" &&
+      f.status !== "pending_verify" &&
+      shotCount(f) < 2,
     ocrRawText: f.ocrRawText || f.extractedStats?.rawText || "",
     weekStart: f.weekStart || f.date || "",
     releaseAt: fixtureReleaseAt(f)?.toISOString() || null,
@@ -1607,6 +2372,9 @@ function withNames(db, f) {
       f.dartcounter?.home && f.dartcounter?.away
         ? `${Number(f.dartcounter.home.legs) || 0}-${Number(f.dartcounter.away.legs) || 0}`
         : "",
+    staffNotice: cleanFixtureNotice(f.staffNotice),
+    staffNoticeAt: f.staffNotice ? f.staffNoticeAt || "" : "",
+    staffNoticeByName: f.staffNotice ? shotByName(db, f.staffNoticeBy) || "" : "",
   };
   delete named.screenshotFile;
   delete named.screenshot1File;
@@ -1647,6 +2415,16 @@ function newFixture(partial) {
     extractedStats: null,
     ocrRawText: "",
     skipVisitorAccept: false,
+    resultSubmittedBy: null,
+    resultSubmittedAt: null,
+    opponentVerifiedBy: null,
+    opponentVerifiedAt: null,
+    statsDisputeNote: "",
+    resubmitRequest: null,
+    staffNotice: "",
+    staffNoticeAt: "",
+    staffNoticeBy: null,
+    bye: false,
     notify: { newHomeAt: null, newAwayAt: null, weekHomeAt: null, weekAwayAt: null, remind30At: null },
     ...partial,
   };
@@ -1673,6 +2451,113 @@ function playerOwnedFixture(db, user, id) {
   return { fixture };
 }
 
+function chatViewerScope(user, fixture) {
+  return {
+    owner: isOwner(user),
+    headAdmin: isHeadAdmin(user),
+    adminLeagueIds: adminLeagueIds(user),
+    released: fixture ? isFixtureReleased(fixture) : false,
+  };
+}
+function chatPlayerName(db, userId) {
+  const found = db.users.find((u) => Number(u.id) === Number(userId));
+  return (found && (found.nickname || found.name)) || "Player";
+}
+function userInFixture(fixture, user) {
+  return Boolean(user && fixture && (Number(fixture.homeId) === Number(user.id) || Number(fixture.awayId) === Number(user.id)));
+}
+function publicFixtureChat(db, user, fixture, { markRead = false } = {}) {
+  const phase = chatPhase(fixture);
+  const scope = chatViewerScope(user, fixture);
+  const unread = unreadForUser(db, fixture.id, user.id);
+  const unreadIds = new Set(unread.map((message) => Number(message.id)));
+  const named = withNames(db, fixture);
+  const messages = messagesForFixture(db, fixture.id).map((message) => ({
+    id: message.id,
+    userId: message.userId,
+    name: chatPlayerName(db, message.userId),
+    body: message.body,
+    createdAt: message.createdAt,
+    mine: Number(message.userId) === Number(user.id),
+    unread: unreadIds.has(Number(message.id)),
+  }));
+  if (markRead) markChatRead(db, fixture.id, user.id);
+  return {
+    fixtureId: fixture.id,
+    leagueId: fixture.leagueId,
+    leagueName: named.leagueName,
+    week: fixture.week,
+    season: fixture.season || 1,
+    homeId: fixture.homeId,
+    awayId: fixture.awayId,
+    homeName: named.homeName,
+    awayName: named.awayName,
+    status: fixture.status,
+    locked: phase === "locked",
+    canPost: canPostFixtureChat(fixture, user, scope),
+    unread: unread.length,
+    messages,
+  };
+}
+function chatListFor(db, user, { markRead = false } = {}) {
+  const chats = [];
+  let dirty = false;
+  for (const fixture of db.fixtures || []) {
+    const scope = chatViewerScope(user, fixture);
+    if (!canViewFixtureChat(fixture, user, scope)) continue;
+    const existing = messagesForFixture(db, fixture.id);
+    if (scope.released === false && !existing.length) continue;
+    const before = (db.matchChatReads || []).find(
+      (stamp) => Number(stamp.fixtureId) === Number(fixture.id) && Number(stamp.userId) === Number(user.id)
+    )?.readAt;
+    const chat = publicFixtureChat(db, user, fixture, { markRead });
+    const after = (db.matchChatReads || []).find(
+      (stamp) => Number(stamp.fixtureId) === Number(fixture.id) && Number(stamp.userId) === Number(user.id)
+    )?.readAt;
+    if (before !== after) dirty = true;
+    chats.push(chat);
+  }
+  chats.sort((a, b) => String(a.leagueName || "").localeCompare(String(b.leagueName || "")) || Number(a.week) - Number(b.week) || Number(a.fixtureId) - Number(b.fixtureId));
+  return { chats, dirty };
+}
+function chatUnreadSummary(db, user) {
+  const unread = [];
+  for (const fixture of db.fixtures || []) {
+    const scope = chatViewerScope(user, fixture);
+    if (!canViewFixtureChat(fixture, user, scope)) continue;
+    const pending = unreadForUser(db, fixture.id, user.id);
+    if (!pending.length) continue;
+    const latest = pending[pending.length - 1];
+    const named = withNames(db, fixture);
+    unread.push({
+      fixtureId: fixture.id,
+      count: pending.length,
+      fromName: chatPlayerName(db, latest.userId),
+      week: fixture.week,
+      leagueName: named.leagueName,
+      latestAt: latest.createdAt,
+      // Players in the match get the notice. Staff only see the unread mark on the fixture.
+      notify: userInFixture(fixture, user),
+    });
+  }
+  return unread;
+}
+function chatFixtureResponse(db, user, fixtureId) {
+  const fixture = db.fixtures.find((item) => item.id === Number(fixtureId));
+  if (!fixture) return { status: 404, error: "Fixture not found" };
+  const phase = chatPhase(fixture);
+  if (phase === "gone") return { status: 404, error: "This match has no arrange chat" };
+  const scope = chatViewerScope(user, fixture);
+  if (!canViewFixtureChat(fixture, user, scope)) {
+    if (userInFixture(fixture, user) && phase === "locked") {
+      return { status: 403, error: "This chat is locked while the result waits for admin approval" };
+    }
+    if (userInFixture(fixture, user) && scope.released === false) return { status: 404, error: "Fixture not found" };
+    return { status: 403, error: "You can't view this chat" };
+  }
+  return { fixture, scope, phase };
+}
+
 function pickExtractedStats(body) {
   const out = {};
   for (const key of EXTRACT_STAT_FIELDS) {
@@ -1690,11 +2575,46 @@ function pickExtractedStats(body) {
 }
 
 function screenshotUploadError(fixture, db) {
+  if (isByeFixture(fixture)) return "This week is a bye — there is no match to submit";
   if (fixture.status === "played") return "This match is already confirmed";
+  if (fixture.status === "submitted" || fixture.status === "pending_verify") {
+    return "This result is already submitted. The other player must verify it, or dispute it so it can be sent again";
+  }
+  const paused = holidayPlayError();
+  if (paused) return paused;
   if (fixture.scheduleStatus !== "agreed" && !skipsVisitorAccept(db, fixture)) {
     return "The visiting player must accept the home player's proposed date and time before screenshots can be uploaded";
   }
   return null;
+}
+
+function isByeFixture(fixture) {
+  return Boolean(fixture && (fixture.bye || fixture.status === "bye"));
+}
+function playerResultLocked(fixture) {
+  return ["played", "submitted", "pending_verify"].includes(fixture?.status);
+}
+
+function clearResultSubmission(fixture) {
+  removeUpload(fixture.screenshot1File);
+  removeUpload(fixture.screenshot2File);
+  removeUpload(fixture.screenshotFile);
+  fixture.screenshot1File = null;
+  fixture.screenshot1By = null;
+  fixture.screenshot1At = null;
+  fixture.screenshot2File = null;
+  fixture.screenshot2By = null;
+  fixture.screenshot2At = null;
+  fixture.screenshotFile = null;
+  fixture.screenshotBy = null;
+  fixture.screenshotAt = null;
+  fixture.extractedStats = null;
+  fixture.ocrRawText = "";
+  fixture.status = "scheduled";
+  fixture.resultSubmittedBy = null;
+  fixture.resultSubmittedAt = null;
+  fixture.opponentVerifiedBy = null;
+  fixture.opponentVerifiedAt = null;
 }
 
 function applyScreenshotSlot(fixture, user, dataUrl, slot) {
@@ -1851,12 +2771,12 @@ function serveStatic(req, res, urlPath) {
 }
 
 function scopedLeagues(db, user) {
+  if (isOwner(user) || isHeadAdmin(user)) return [...db.leagues].sort(compareLeagueOrder);
   const ids = new Set(adminLeagueIds(user));
-  const scoped = canOverride(user) ? [...db.leagues] : db.leagues.filter((l) => ids.has(l.id));
-  return scoped.sort(compareLeagueOrder);
+  return db.leagues.filter((l) => ids.has(l.id)).sort(compareLeagueOrder);
 }
 function scopedFixtures(db, user) {
-  if (canOverride(user)) return db.fixtures;
+  if (isOwner(user) || isHeadAdmin(user)) return db.fixtures;
   const ids = new Set(adminLeagueIds(user));
   return db.fixtures.filter((f) => ids.has(f.leagueId));
 }
@@ -1878,8 +2798,118 @@ function sendExport(res, status, data, extraHeaders = {}) {
   json(res, status, data, headers);
 }
 
+function tournamentTitle(tournament) {
+  return String(tournament?.title || "Tournament").slice(0, 80);
+}
+
+function addAnnouncement(db, user, fields) {
+  if (!Array.isArray(db.announcements)) db.announcements = [];
+  const item = {
+    id: Math.max(0, ...db.announcements.map((a) => Number(a.id) || 0)) + 1,
+    title: String(fields.title || "").trim(),
+    body: String(fields.body ?? ""),
+    createdAt: new Date().toISOString(),
+    postedById: user?.id ?? null,
+  };
+  if (fields.tournamentId != null) item.tournamentId = Number(fields.tournamentId);
+  db.announcements.unshift(item);
+  recordStaff(db, user, "post_news", {
+    summary: `Posted news “${item.title.slice(0, 80)}”`,
+  });
+  return item;
+}
+
+function canManageTournament(user, tournament) {
+  if (!isStaff(user)) return false;
+  if (canOverride(user)) return true;
+  const limits = (tournament?.leagueIds || []).map(Number);
+  if (!limits.length) return false;
+  const mine = new Set(adminLeagueIds(user));
+  return limits.every((id) => mine.has(id));
+}
+
+function manageLeagueOptions(db, user) {
+  if (!user || !isStaff(user)) return [];
+  return scopedLeagues(db, user).map((league) => ({
+    id: league.id,
+    name: divisionName(league),
+    title: leagueTitle(db, league),
+  }));
+}
+
+function respondTournament(res, db, user, result, staffEvent) {
+  if (!result || result.error) {
+    return json(res, result?.status || 400, { ok: false, error: result?.error || "Could not update the tournament" });
+  }
+  if (staffEvent) recordStaff(db, user, staffEvent.action, { summary: staffEvent.summary });
+  writeDb(db);
+  if (result.removed) return json(res, 200, { ok: true });
+  const payload = {
+    ok: true,
+    tournament: publicTournament(db, result.tournament, user, { detail: true, canManage: canManageTournament(user, result.tournament) }),
+  };
+  if (result.unpairedCount != null) payload.unpairedCount = result.unpairedCount;
+  if (result.needsRedraw != null) payload.needsRedraw = Boolean(result.needsRedraw);
+  if (result.pairsCleared != null) payload.pairsCleared = Boolean(result.pairsCleared);
+  return json(res, 200, payload);
+}
+
+function denyTournamentManager(res, db, user, id) {
+  const tournament = findTournament(db, id);
+  if (!tournament) {
+    json(res, 404, { ok: false, error: "Tournament not found" });
+    return true;
+  }
+  if (!canManageTournament(user, tournament)) {
+    json(res, 403, { ok: false, error: "You can only manage tournaments for your division" });
+    return true;
+  }
+  return false;
+}
+
+function handleTournamentRoutes(res, db, user, method, p, body) {
+  if (method === "GET" && p === "/api/tournaments") {
+    json(res, 200, {
+      ok: true,
+      canManage: isStaff(user),
+      canPostOpen: Boolean(user && canOverride(user)),
+      manageLeagues: manageLeagueOptions(db, user),
+      tournaments: listTournaments(db, user, (tournament) => canManageTournament(user, tournament)),
+      bubble: tournamentTabBubble(db.tournaments),
+    });
+    return true;
+  }
+  const detail = p.match(/^\/api\/tournaments\/(\d+)$/);
+  if (method === "GET" && detail) {
+    const tournament = findTournament(db, detail[1]);
+    if (!tournament) json(res, 404, { ok: false, error: "Tournament not found" });
+    else json(res, 200, { ok: true, tournament: publicTournament(db, tournament, user, { detail: true, canManage: canManageTournament(user, tournament) }) });
+    return true;
+  }
+  const action = p.match(/^\/api\/tournaments\/(\d+)\/(signup|withdraw|partner\/accept|partner\/decline|partner\/clear|partner)$/);
+  if (method === "POST" && action) {
+    if (!user) {
+      json(res, 401, { ok: false, error: "Login required" });
+      return true;
+    }
+    const id = Number(action[1]);
+    const kind = action[2];
+    let result;
+    if (kind === "signup") result = signupTournament(db, id, user);
+    else if (kind === "withdraw") result = withdrawTournament(db, id, user);
+    else if (kind === "partner/accept") result = acceptPartner(db, id, user, body.partnerUserId);
+    else if (kind === "partner/decline") result = declinePartner(db, id, user, body.partnerUserId);
+    else if (kind === "partner/clear") result = clearPartner(db, id, user);
+    else result = requestPartner(db, id, user, body.partnerUserId);
+    respondTournament(res, db, user, result);
+    return true;
+  }
+  return false;
+}
+
 async function handleApi(req, res, url) {
   const db = readDb();
+  if (awardDueByeWins(db)) writeDb(db);
   const method = req.method;
   const p = url.pathname;
   if (method === "OPTIONS" && p.startsWith("/api/export")) {
@@ -1890,7 +2920,9 @@ async function handleApi(req, res, url) {
   const user = currentUser(req, db, url);
   const body = method === "GET" || method === "HEAD" || method === "OPTIONS" ? {} : await readBody(req);
 
-  if (method === "GET" && p === "/api/content") return json(res, 200, { ok: true, content: db.content, league: db.league });
+  if (method === "GET" && p === "/api/content") {
+    return json(res, 200, { ok: true, content: db.content, league: db.league, notice: holidayHoldNotice() });
+  }
   if (method === "GET" && p === "/api/rules") return json(res, 200, { ok: true, ...leagueRules });
   if (method === "GET" && p === "/api/about") return json(res, 200, { ok: true, ...aboutContent });
   if (method === "GET" && p === "/api/staff-profiles") {
@@ -1903,7 +2935,8 @@ async function handleApi(req, res, url) {
       profiles: publicStaffProfiles(db),
     });
   }
-  if (method === "GET" && p === "/api/stats") return json(res, 200, stats(db));
+  if (method === "GET" && p === "/api/stats") return json(res, 200, { ...stats(db), highlights: publicLeagueHighlights(db) });
+  if (method === "GET" && p === "/api/podium") return json(res, 200, { ok: true, ...homePodium(db) });
   if (method === "GET" && p === "/api/regionals") {
     const regionals = sortedRegionals(db).map((r) => ({ ...r, leagues: leaguesForRegional(db, r) }));
     return json(res, 200, { ok: true, regionals });
@@ -1916,6 +2949,7 @@ async function handleApi(req, res, url) {
       canDelete: canOverride(user),
     });
   }
+  if (handleTournamentRoutes(res, db, user, method, p, body)) return;
   if (method === "GET" && p === "/api/ticker") return json(res, 200, await getPdcTicker(), { "Cache-Control": "public, max-age=60" });
   if ((method === "GET" || method === "HEAD") && (p === "/api/export" || p.startsWith("/api/export/"))) {
     const provided = sheetsApiKeyFrom(req, url);
@@ -1976,15 +3010,22 @@ async function handleApi(req, res, url) {
     if (!league) return json(res, 404, { ok: false, error: "Not found" });
     const regional = db.regionals.find((r) => r.id === league.regionalId);
     const leagueFixtures = db.fixtures.filter((f) => f.leagueId === league.id);
+    const standings = standingsForLeague(db, league.id);
+    const fixtures = playerVisibleFixtures(db, leagueFixtures);
     return json(res, 200, {
       ok: true,
       league: { ...league, title: leagueTitle(db, league), displayName: divisionName(league) },
       regional,
-      standings: standingsForLeague(db, league.id),
+      standings,
       divisionAdmins: divisionAdminsForLeague(db, league.id),
-      fixtures: playerVisibleFixtures(db, leagueFixtures),
+      fixtures,
+      review: divisionReview({ divisionName: divisionName(league), standings, fixtures }),
       ...fixturePublishMeta(leagueFixtures),
     });
+  }
+
+  if (method === "GET" && p === "/api/players") {
+    return json(res, 200, { ok: true, divisions: divisionRosters(db) });
   }
 
   const playerMatch = p.match(/^\/api\/player\/(\d+)$/);
@@ -1992,9 +3033,14 @@ async function handleApi(req, res, url) {
     const found = db.users.find((u) => u.id === Number(playerMatch[1]));
     if (!found) return json(res, 404, { ok: false, error: "Not found" });
     const playerFixtures = db.fixtures.filter((f) => f.homeId === found.id || f.awayId === found.id);
+    const player = publicUser(found, db);
+    if (!user || Number(user.id) !== Number(found.id)) {
+      player.phone = "";
+      player.phoneVerifiedAt = null;
+    }
     return json(res, 200, {
       ok: true,
-      player: publicUser(found, db),
+      player,
       league: db.leagues.find((l) => l.id === userLeagueIds(found)[0]) || null,
       leagues: userLeagueIds(found).map((id) => db.leagues.find((l) => l.id === id)).filter(Boolean).map((l) => ({ ...l, title: leagueTitle(db, l) })),
       regional: db.regionals.find((r) => r.id === found.regionalId) || null,
@@ -2048,7 +3094,10 @@ async function handleApi(req, res, url) {
       country: "",
       avatarFile: null,
       avatarUpdatedAt: null,
-      notifyPrefs: { email: true },
+      notifyPrefs: blankAlertPrefs(true),
+      phone: "",
+      phoneVerifiedAt: null,
+      pushSubscriptions: [],
       timezone: isValidTimeZone(body.timezone) ? body.timezone : defaultTimezoneForRegional(selection.choice),
       communityJoinPending: true,
     };
@@ -2131,7 +3180,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, token, user: publicUser(found, db) }, { "Set-Cookie": sessionCookie(token, { remember: true, req }) });
   }
 
-  if (!user && p.startsWith("/api/") && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
+  if (!user && p.startsWith("/api/") && p !== "/api/players" && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
     if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
       return json(res, 401, { ok: false, error: "Login required" });
     }
@@ -2353,8 +3402,72 @@ async function handleApi(req, res, url) {
   if (method === "POST" && p === "/api/account/notifications") {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
     const u = db.users.find((x) => x.id === user.id);
-    const emailOn = !(body.email === false || body.email === "false" || body.email === 0 || body.email === "0" || body.email === "off");
-    u.notifyPrefs = { ...(u.notifyPrefs || {}), email: emailOn };
+    const prefs = { ...(u.notifyPrefs || blankAlertPrefs(true)) };
+    if ("email" in body) {
+      prefs.email = !(body.email === false || body.email === "false" || body.email === 0 || body.email === "0" || body.email === "off");
+    }
+    if ("sms" in body) prefs.sms = body.sms === true || body.sms === "true" || body.sms === 1 || body.sms === "1" || body.sms === "on";
+    if ("push" in body) prefs.push = body.push === true || body.push === "true" || body.push === 1 || body.push === "1" || body.push === "on";
+    u.notifyPrefs = prefs;
+    writeDb(db);
+    return json(res, 200, { ok: true, user: publicUser(u, db) });
+  }
+
+  if (method === "POST" && p === "/api/account/phone") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const u = db.users.find((x) => x.id === user.id);
+    const parsed = normalizeE164(body.phone);
+    if (!parsed.ok) return json(res, 400, { ok: false, error: parsed.error });
+    const issued = issuePhoneVerification(u, parsed.phone);
+    if (!issued.ok) return json(res, issued.status || 400, { ok: false, error: issued.error });
+    writeDb(db);
+    try {
+      const sent = await sendSms({ to: parsed.phone, body: `TSH Darts League code: ${issued.code}` });
+      return json(res, 200, { ok: true, dev: Boolean(sent.dev), user: publicUser(u, db) });
+    } catch (err) {
+      console.error("Phone verification text failed:", err);
+      return json(res, 502, { ok: false, error: "The code was saved but the text could not be sent. Try again in a minute." });
+    }
+  }
+
+  if (method === "POST" && p === "/api/account/phone/verify") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const u = db.users.find((x) => x.id === user.id);
+    const checked = verifyPhoneCode(u, body.code);
+    writeDb(db);
+    if (!checked.ok) return json(res, 400, { ok: false, error: checked.error, user: publicUser(u, db) });
+    return json(res, 200, { ok: true, user: publicUser(u, db) });
+  }
+
+  if (method === "POST" && p === "/api/account/phone/remove") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const u = db.users.find((x) => x.id === user.id);
+    clearPhone(u);
+    writeDb(db);
+    return json(res, 200, { ok: true, user: publicUser(u, db) });
+  }
+
+  if (method === "GET" && p === "/api/account/push/config") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    return json(res, 200, { ok: true, ...pushClientConfig() });
+  }
+
+  if (method === "POST" && p === "/api/account/push") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const u = db.users.find((x) => x.id === user.id);
+    const parsed = parsePushSubscription(body.subscription || body);
+    if (parsed.error) return json(res, 400, { ok: false, error: parsed.error });
+    upsertPushSubscription(u, parsed);
+    writeDb(db);
+    return json(res, 200, { ok: true, user: publicUser(u, db) });
+  }
+
+  if (method === "POST" && p === "/api/account/push/remove") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const u = db.users.find((x) => x.id === user.id);
+    const endpoint = String(body.endpoint || "").trim();
+    if (!endpoint) return json(res, 400, { ok: false, error: "This browser has no alert subscription to remove" });
+    removePushSubscription(u, endpoint);
     writeDb(db);
     return json(res, 200, { ok: true, user: publicUser(u, db) });
   }
@@ -2388,7 +3501,7 @@ async function handleApi(req, res, url) {
     if (!u) return json(res, 404, { ok: false, error: "Account not found" });
     const kind = String(body.kind || "").trim();
     const note = String(body.note || "").trim().slice(0, 300);
-    if (kind !== "join" && kind !== "drop") return json(res, 400, { ok: false, error: "Choose join or drop" });
+    if (kind !== "join" && kind !== "drop" && kind !== "injury") return json(res, 400, { ok: false, error: "Choose join, withdraw, or injured list" });
     let request;
     if (kind === "join") {
       const open = openJoinRegionals(db, u);
@@ -2435,15 +3548,25 @@ async function handleApi(req, res, url) {
     } else {
       const placedIds = userLeagueIds(u);
       if (!placedIds.length) return json(res, 400, { ok: false, error: "You are not in a league yet" });
-      const dropAll = body.scope === "all" || body.leagueId === "all" || body.leagueId === "" || body.leagueId == null;
-      if (dropAll) {
-        if (pendingLeagueRequests(db, u.id, "drop").some((r) => isDropAllRequest(r))) {
-          return json(res, 400, { ok: false, error: "You already asked to withdraw from all leagues. An admin will review it." });
+      const leaveAll = body.scope === "all" || body.leagueId === "all" || body.leagueId === "" || body.leagueId == null;
+      const injury = kind === "injury";
+      if (leaveAll) {
+        const pendingAll = pendingLeagueRequests(db, u.id, kind).some((r) => (injury ? isInjuryAllRequest(r) : isDropAllRequest(r)));
+        if (pendingAll) {
+          return json(res, 400, {
+            ok: false,
+            error: injury
+              ? "You already asked to join the injured list for all leagues. An admin will review it."
+              : "You already asked to withdraw from all leagues. An admin will review it.",
+          });
+        }
+        if (injury && placedIds.every((id) => isInjuredIn(u, id))) {
+          return json(res, 400, { ok: false, error: "You are already on the injured list" });
         }
         request = {
           id: nextId(db.leagueRequests),
           userId: u.id,
-          kind: "drop",
+          kind,
           regionalId: null,
           leagueId: null,
           scope: "all",
@@ -2454,13 +3577,21 @@ async function handleApi(req, res, url) {
       } else {
         const leagueId = Number(body.leagueId);
         if (!placedIds.includes(leagueId)) return json(res, 400, { ok: false, error: "You are not in that league" });
-        if (pendingLeagueRequests(db, u.id, "drop").some((r) => Number(r.leagueId) === leagueId)) {
-          return json(res, 400, { ok: false, error: "You already asked to drop from that league. An admin will review it." });
+        if (pendingLeagueRequests(db, u.id, kind).some((r) => Number(r.leagueId) === leagueId)) {
+          return json(res, 400, {
+            ok: false,
+            error: injury
+              ? "You already asked to join the injured list for that league. An admin will review it."
+              : "You already asked to drop from that league. An admin will review it.",
+          });
+        }
+        if (injury && isInjuredIn(u, leagueId)) {
+          return json(res, 400, { ok: false, error: "You are already on the injured list for that division" });
         }
         request = {
           id: nextId(db.leagueRequests),
           userId: u.id,
-          kind: "drop",
+          kind,
           regionalId: leagueRegionalId(db, leagueId),
           leagueId,
           scope: "one",
@@ -2498,6 +3629,9 @@ async function handleApi(req, res, url) {
   }
   if (method === "GET" && p === "/api/my-fixtures") {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    if (url.searchParams.get("alerts") === "1") {
+      return json(res, 200, { ok: true, alerts: statsAlertsFor(db, user) });
+    }
     const mine = db.fixtures.filter((f) => f.homeId === user.id || f.awayId === user.id);
     return json(res, 200, {
       ok: true,
@@ -2541,7 +3675,9 @@ async function handleApi(req, res, url) {
     } catch (err) {
       return json(res, err.status || 400, { ok: false, error: err.message });
     }
-    if (shotCount(fixture) >= 2) fixture.status = "submitted";
+    if (shotCount(fixture) >= 2) {
+      return json(res, 400, { ok: false, error: "Submit both screenshots together with the match stats" });
+    }
     writeDb(db);
     return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
   }
@@ -2556,6 +3692,15 @@ async function handleApi(req, res, url) {
     if (shotCount(fixture) >= 2) return json(res, 400, { ok: false, error: "Both screenshots are already uploaded" });
     if (shotCount(fixture) > 0) return json(res, 400, { ok: false, error: "This match already has a screenshot. Submit both together on a fresh match." });
     if (!body.image1 || !body.image2) return json(res, 400, { ok: false, error: "Upload both match screenshots before submitting" });
+    if (body.homeLegs == null || body.homeLegs === "" || body.awayLegs == null || body.awayLegs === "") {
+      return json(res, 400, { ok: false, error: "Enter the match stats with the screenshots" });
+    }
+    const legsError = validateLegs(body.homeLegs, body.awayLegs);
+    if (legsError) return json(res, 400, { ok: false, error: legsError });
+    const extracted = pickExtractedStats(body);
+    if (!hasNumericExtracted(extracted)) {
+      return json(res, 400, { ok: false, error: "Enter the match stats with the screenshots" });
+    }
     const saved = [];
     try {
       saved.push(applyScreenshotSlot(fixture, user, body.image1, 1));
@@ -2573,8 +3718,24 @@ async function handleApi(req, res, url) {
       fixture.screenshotAt = null;
       return json(res, err.status || 400, { ok: false, error: err.message });
     }
-    fixture.status = "submitted";
+    const now = new Date().toISOString();
+    fixture.extractedStats = {
+      ...extracted,
+      extractedAt: now,
+      extractedBy: user.id,
+      pending: true,
+      source: "manual",
+    };
+    fixture.status = "pending_verify";
+    fixture.resultSubmittedBy = user.id;
+    fixture.resultSubmittedAt = now;
+    fixture.opponentVerifiedBy = null;
+    fixture.opponentVerifiedAt = null;
+    fixture.statsDisputeNote = "";
+    fixture.resubmitRequest = null;
+    const confirmMail = statsActionMessages(db, fixture, "confirm");
     writeDb(db);
+    dispatchNotifications(confirmMail);
     return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
   }
 
@@ -2587,6 +3748,9 @@ async function handleApi(req, res, url) {
     }
     const inMatch = fixture.homeId === user.id || fixture.awayId === user.id;
     if (!inMatch && !managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your match" });
+    if (!managesLeague(user, fixture.leagueId)) {
+      return json(res, 403, { ok: false, error: "Players enter stats when they submit the screenshots. The other player then verifies them." });
+    }
     if (fixture.status === "played") return json(res, 400, { ok: false, error: "This match is already confirmed" });
     if (body.rawText) fixture.ocrRawText = String(body.rawText).slice(0, 8000);
     const extracted = pickExtractedStats(body);
@@ -2609,9 +3773,10 @@ async function handleApi(req, res, url) {
     const owned = playerOwnedFixture(db, user, proposeMatch[1]);
     if (owned.error) return json(res, owned.status, { ok: false, error: owned.error });
     const fixture = owned.fixture;
+    if (isByeFixture(fixture)) return json(res, 400, { ok: false, error: "This week is a bye — there is no match to schedule" });
     if (fixture.homeId !== user.id) return json(res, 403, { ok: false, error: "Only the home player can propose a date and time" });
     if (fixture.status === "played") return json(res, 400, { ok: false, error: "This match is already completed" });
-    if (shotCount(fixture) > 0 || fixture.status === "submitted") {
+    if (playerResultLocked(fixture) || shotCount(fixture) > 0) {
       return json(res, 400, { ok: false, error: "Screenshots are already in — the kickoff time cannot be changed" });
     }
     const raw = String(body.datetime || `${body.date || ""}T${body.time || ""}`);
@@ -2619,6 +3784,8 @@ async function handleApi(req, res, url) {
     if (!m) return json(res, 400, { ok: false, error: "Choose a date and time" });
     const proposedDate = m[1];
     const proposedTime = m[2];
+    const paused = holidayPlayError(new Date(), proposedDate);
+    if (paused) return json(res, 400, { ok: false, error: paused });
     // Interpret the proposer's chosen wall-clock time in their own timezone so we
     // can store an absolute instant. Everyone then sees it in their local time.
     const tz = isValidTimeZone(body.tz) ? body.tz : user.timezone || defaultTimezoneForRegional(user.regionalChoice);
@@ -2640,11 +3807,14 @@ async function handleApi(req, res, url) {
     const owned = playerOwnedFixture(db, user, acceptTime[1]);
     if (owned.error) return json(res, owned.status, { ok: false, error: owned.error });
     const fixture = owned.fixture;
+    if (isByeFixture(fixture)) return json(res, 400, { ok: false, error: "This week is a bye — there is no match to schedule" });
     if (fixture.awayId !== user.id) return json(res, 403, { ok: false, error: "Only the visiting player can accept the proposed time" });
     if (fixture.status === "played") return json(res, 400, { ok: false, error: "This match is already completed" });
     if (!fixture.proposedDate || !fixture.proposedTime || !fixture.proposedBy) {
       return json(res, 400, { ok: false, error: "No time has been proposed yet" });
     }
+    const paused = holidayPlayError(new Date(), fixture.proposedDate);
+    if (paused) return json(res, 400, { ok: false, error: paused });
     if (Number(fixture.proposedBy) === user.id) {
       return json(res, 400, { ok: false, error: "The home player proposed this time — you need to accept it" });
     }
@@ -2661,12 +3831,125 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
   }
 
+  const verifyStats = p.match(/^\/api\/fixtures\/(\d+)\/verify-stats$/);
+  if (method === "POST" && verifyStats) {
+    const owned = playerOwnedFixture(db, user, verifyStats[1]);
+    if (owned.error) return json(res, owned.status, { ok: false, error: owned.error });
+    const fixture = owned.fixture;
+    if (isByeFixture(fixture)) return json(res, 400, { ok: false, error: "This week is a bye — there is no match to verify" });
+    if (fixture.status !== "pending_verify") {
+      return json(res, 400, { ok: false, error: "There is no submitted result waiting for you to verify" });
+    }
+    if (Number(fixture.resultSubmittedBy) === Number(user.id)) {
+      return json(res, 403, { ok: false, error: "The other player has to verify the stats you submitted" });
+    }
+    if (!hasNumericExtracted(fixture.extractedStats)) {
+      return json(res, 400, { ok: false, error: "No stats were submitted with this result" });
+    }
+    const now = new Date().toISOString();
+    fixture.status = "submitted";
+    fixture.opponentVerifiedBy = user.id;
+    fixture.opponentVerifiedAt = now;
+    fixture.extractedStats = { ...fixture.extractedStats, opponentVerifiedBy: user.id, opponentVerifiedAt: now, pending: true };
+    writeDb(db);
+    return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
+  }
+
+  const disputeStats = p.match(/^\/api\/fixtures\/(\d+)\/dispute-stats$/);
+  if (method === "POST" && disputeStats) {
+    const owned = playerOwnedFixture(db, user, disputeStats[1]);
+    if (owned.error) return json(res, owned.status, { ok: false, error: owned.error });
+    const fixture = owned.fixture;
+    if (fixture.status !== "pending_verify") {
+      return json(res, 400, { ok: false, error: "There is no submitted result to send back" });
+    }
+    if (Number(fixture.resultSubmittedBy) === Number(user.id)) {
+      return json(res, 403, { ok: false, error: "Wait for the other player to verify, or ask them to dispute if the numbers are wrong" });
+    }
+    fixture.statsDisputeNote = String(body.note || "").trim().slice(0, 400);
+    clearResultSubmission(fixture);
+    const disputeMail = statsActionMessages(db, fixture, "resubmit_disputed");
+    writeDb(db);
+    dispatchNotifications(disputeMail);
+    return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
+  }
+
+  if (method === "GET" && p === "/api/fixtures/chats") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    if (url.searchParams.get("summary") === "1") {
+      return json(res, 200, { ok: true, unread: chatUnreadSummary(db, user) });
+    }
+    const listed = chatListFor(db, user, { markRead: true });
+    if (listed.dirty) writeDb(db);
+    return json(res, 200, { ok: true, chats: listed.chats });
+  }
+
+  const chatGet = p.match(/^\/api\/fixtures\/(\d+)\/chat$/);
+  if (chatGet && (method === "GET" || method === "POST")) {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const found = chatFixtureResponse(db, user, chatGet[1]);
+    if (found.error) return json(res, found.status, { ok: false, error: found.error });
+    const fixture = found.fixture;
+    if (method === "GET") {
+      const beforeRead = (db.matchChatReads || []).find(
+        (stamp) => Number(stamp.fixtureId) === Number(fixture.id) && Number(stamp.userId) === Number(user.id)
+      )?.readAt;
+      const chat = publicFixtureChat(db, user, fixture, { markRead: true });
+      const afterRead = (db.matchChatReads || []).find(
+        (stamp) => Number(stamp.fixtureId) === Number(fixture.id) && Number(stamp.userId) === Number(user.id)
+      )?.readAt;
+      if (beforeRead !== afterRead) writeDb(db);
+      return json(res, 200, { ok: true, chat });
+    }
+    if (!canPostFixtureChat(fixture, user, found.scope)) {
+      if (found.phase === "locked") {
+        return json(res, 403, { ok: false, error: "This chat is locked while the result waits for admin approval" });
+      }
+      return json(res, 403, { ok: false, error: "Only the two players, or that division's admin, can send a message" });
+    }
+    const cleaned = cleanChatBody(body.body ?? body.text);
+    if (cleaned.error) return json(res, 400, { ok: false, error: cleaned.error });
+    if (messagesForFixture(db, fixture.id).length >= CHAT_MAX_MESSAGES) {
+      return json(res, 400, { ok: false, error: "This chat is full" });
+    }
+    const now = new Date();
+    db.matchChats.push({
+      id: nextId(db.matchChats),
+      fixtureId: fixture.id,
+      userId: user.id,
+      body: cleaned.text,
+      createdAt: now.toISOString(),
+    });
+    markChatRead(db, fixture.id, user.id, now);
+    // Email and in-app notices go to the other player in the fixture. A division
+    // admin's message reaches both players. Staff are not notified.
+    const recipientIds = [...new Set([Number(fixture.homeId), Number(fixture.awayId)].filter((id) => id && id !== Number(user.id)))];
+    const leagueName = leagueTitle(db, db.leagues.find((league) => league.id === fixture.leagueId) || { name: "your league", regionalId: 0 });
+    const preview = cleaned.text.length > 160 ? `${cleaned.text.slice(0, 157)}...` : cleaned.text;
+    const deliveries = [];
+    for (const recipientId of recipientIds) {
+      const recipient = db.users.find((item) => Number(item.id) === Number(recipientId));
+      if (!recipient || !chatEmailDue(db, fixture.id, recipient.id, now)) continue;
+      const queued = matchChatDeliveries(recipient, user, fixture, leagueName, preview);
+      if (!queued.length) continue;
+      noteChatEmail(db, fixture.id, recipient.id, now);
+      deliveries.push(...queued);
+    }
+    writeDb(db);
+    dispatchNotifications(deliveries);
+    return json(res, 200, { ok: true, chat: publicFixtureChat(db, user, fixture), notified: deliveries.length > 0 });
+  }
+
   if (p.startsWith("/api/admin")) {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
     if (!isStaff(user)) return json(res, 403, { ok: false, error: "Forbidden" });
     if (method === "GET" && p === "/api/admin/me") return json(res, 200, { ok: true, user: publicUser(user, db) });
+    if (method === "GET" && p === "/api/admin/activity") {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Forbidden" });
+      return json(res, 200, { ok: true, ...staffLogPayload(db) });
+    }
     if (method === "GET" && p === "/api/admin/notifications/config") {
-      return json(res, 200, { ok: true, ...emailConfigStatus() });
+      return json(res, 200, { ok: true, ...alertsConfigStatus() });
     }
     if (method === "GET" && p === "/api/admin/backup") {
       if (!canOverride(user)) return json(res, 403, { ok: false, error: "Only owners and head admins can view backups" });
@@ -2711,7 +3994,7 @@ async function handleApi(req, res, url) {
     if (method === "POST" && p === "/api/admin/notifications/test") {
       const to = String(body.email || user.email || "").trim();
       if (!to) return json(res, 400, { ok: false, error: "No email address to send to" });
-      const cfg = emailConfigStatus();
+      const cfg = alertsConfigStatus();
       try {
         const r = await sendEmail({
           to,
@@ -2722,6 +4005,52 @@ async function handleApi(req, res, url) {
         return json(res, 200, { ok: true, sent: !r.dev, dev: Boolean(r.dev), configured: cfg.configured, from: cfg.from, warning: cfg.warning, to });
       } catch (err) {
         return json(res, 200, { ok: false, error: String(err.message || err), configured: cfg.configured, from: cfg.from, warning: cfg.warning, to });
+      }
+    }
+    if (method === "POST" && p === "/api/admin/notifications/test-sms") {
+      const staff = db.users.find((x) => x.id === user.id) || user;
+      if (!staff.phoneVerifiedAt || !staff.phone) {
+        return json(res, 400, { ok: false, error: "Verify your own phone number first, then send the test text." });
+      }
+      const cfg = alertsConfigStatus();
+      try {
+        const r = await sendSms({
+          to: staff.phone,
+          body: "TSH Darts League test: if you received this text, match alerts are reaching your phone.",
+        });
+        return json(res, 200, { ok: true, sent: !r.dev, dev: Boolean(r.dev), configured: cfg.sms.configured, from: cfg.sms.from });
+      } catch (err) {
+        return json(res, 200, { ok: false, error: String(err.message || err), configured: cfg.sms.configured, from: cfg.sms.from });
+      }
+    }
+    if (method === "POST" && p === "/api/admin/notifications/test-push") {
+      const staff = db.users.find((x) => x.id === user.id) || user;
+      const wanted = String(body.endpoint || "").trim();
+      let subs = Array.isArray(staff.pushSubscriptions) ? staff.pushSubscriptions : [];
+      if (wanted) subs = subs.filter((sub) => sub.endpoint === wanted);
+      if (!subs.length) {
+        return json(res, 400, { ok: false, error: "Enable alerts on this phone first, then send the test alert." });
+      }
+      const cfg = alertsConfigStatus();
+      const payload = {
+        title: "TSH Darts League",
+        body: "Test alert. If you see this, lock-screen alerts are on for this phone.",
+        url: "/my-matches",
+      };
+      try {
+        const gone = [];
+        let dev = false;
+        let sent = false;
+        for (const sub of subs) {
+          const r = await sendWebPush(sub, payload);
+          if (r.dev) dev = true;
+          if (r.ok && !r.dev) sent = true;
+          if (r.gone) gone.push(sub.endpoint);
+        }
+        if (gone.length) dropPushSubscriptions(staff.id, gone);
+        return json(res, 200, { ok: true, sent, dev, configured: cfg.push.configured, devices: subs.length });
+      } catch (err) {
+        return json(res, 200, { ok: false, error: String(err.message || err), configured: cfg.push.configured });
       }
     }
     if (method === "GET" && p === "/api/admin/overview") {
@@ -2772,6 +4101,7 @@ async function handleApi(req, res, url) {
           canApprove: a.kind === "remove_owner" ? isOwner(user) && user.id === a.targetUserId : isOwner(user),
           mine: a.requestedById === user.id,
         }));
+      if (syncInjuryVacancies(db)) writeDb(db);
       return json(res, 200, {
         ok: true,
         stats: stats(db),
@@ -2798,6 +4128,7 @@ async function handleApi(req, res, url) {
           : null,
         leagues,
         allLeagues: [...db.leagues].sort(compareLeagueOrder).map((l) => ({ ...l, title: leagueTitle(db, l) })),
+        openSeats: publicOpenSeats(db, user),
         fixtures,
         structure: isOwner(user) ? publicStructure(db) : null,
       });
@@ -2826,6 +4157,7 @@ async function handleApi(req, res, url) {
         sortOrder,
       };
       db.regionals.push(regional);
+      recordStaff(db, user, "add_region", { summary: `Added region ${regional.name}` });
       persistDb(db);
       return json(res, 200, { ok: true, regional, structure: publicStructure(db) });
     }
@@ -2851,6 +4183,7 @@ async function handleApi(req, res, url) {
         regional.comingSoon = truthyFlag(body.comingSoon);
         regional.active = !regional.comingSoon;
       }
+      recordStaff(db, user, "update_region", { summary: `Updated region ${regional.name}` });
       persistDb(db);
       return json(res, 200, { ok: true, regional, structure: publicStructure(db) });
     }
@@ -2861,7 +4194,9 @@ async function handleApi(req, res, url) {
       if (isInternationalRegional(regional)) {
         return json(res, 400, { ok: false, error: "The International League cannot be removed" });
       }
+      const regionalName = regional.name;
       wipeRegional(db, regional.id);
+      recordStaff(db, user, "delete_region", { summary: `Removed region ${regionalName}` });
       persistDb(db);
       return json(res, 200, { ok: true, structure: publicStructure(db) });
     }
@@ -2885,8 +4220,39 @@ async function handleApi(req, res, url) {
           : Math.max(-1, ...siblings.map((l) => Number(l.sortOrder) || 0)) + 1,
       };
       db.leagues.push(league);
+      recordStaff(db, user, "add_division", {
+        summary: `Added division ${leagueTitle(db, league)}`,
+        leagueId: league.id,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, league: { ...league, title: leagueTitle(db, league), displayName: divisionName(league) }, structure: publicStructure(db) });
+    }
+    if (method === "POST" && p === "/api/admin/structure/leagues/update") {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can rename a division" });
+      const league = (db.leagues || []).find((l) => Number(l.id) === Number(body.id));
+      if (!league) return json(res, 400, { ok: false, error: "Division not found" });
+      const name = String(body.name || "").trim();
+      if (!name) return json(res, 400, { ok: false, error: "Enter a division name" });
+      if (name.length > 40) return json(res, 400, { ok: false, error: "Division name must be 40 characters or fewer" });
+      const siblings = (db.leagues || []).filter(
+        (l) => Number(l.regionalId) === Number(league.regionalId) && Number(l.id) !== Number(league.id)
+      );
+      const taken = siblings.some((l) => divisionName(l).toLowerCase() === divisionName({ name }).toLowerCase());
+      if (taken) return json(res, 400, { ok: false, error: "That division already exists in this region" });
+      if (league.name !== name) {
+        const previous = leagueTitle(db, league);
+        league.name = name;
+        recordStaff(db, user, "rename_division", {
+          summary: `Renamed division ${previous} to ${leagueTitle(db, league)}`,
+          leagueId: league.id,
+        });
+        persistDb(db);
+      }
+      return json(res, 200, {
+        ok: true,
+        league: { ...league, title: leagueTitle(db, league), displayName: divisionName(league) },
+        structure: publicStructure(db),
+      });
     }
     if (method === "POST" && p === "/api/admin/structure/leagues/delete") {
       if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can remove a division" });
@@ -2897,7 +4263,12 @@ async function handleApi(req, res, url) {
       if (isInternationalRegional(regional) && siblingCount <= 1) {
         return json(res, 400, { ok: false, error: "The International League must keep at least one division" });
       }
+      const removedTitle = leagueTitle(db, league);
       wipeLeague(db, league.id);
+      recordStaff(db, user, "delete_division", {
+        summary: `Removed division ${removedTitle}`,
+        leagueId: league.id,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, structure: publicStructure(db) });
     }
@@ -2908,6 +4279,10 @@ async function handleApi(req, res, url) {
       if (!u) return json(res, 400, { ok: false, error: "Player not found" });
       if (isOwner(u)) return json(res, 400, { ok: false, error: "Already an owner" });
       addRole(u, "owner");
+      recordStaff(db, user, "assign_owner", {
+        summary: `Made ${u.name} an owner`,
+        targetUserId: u.id,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, user: publicUser(u, db) });
     }
@@ -2919,6 +4294,11 @@ async function handleApi(req, res, url) {
       if (adminLeagueIds(u).includes(league.id)) return json(res, 400, { ok: false, error: "Already the admin of that division" });
       u.adminLeagueIds = [...adminLeagueIds(u), league.id];
       syncAdminLeagues(u);
+      recordStaff(db, user, "assign_admin", {
+        summary: `Assigned ${u.name} as Division Admin of ${leagueTitle(db, league)}`,
+        leagueId: league.id,
+        targetUserId: u.id,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, user: publicUser(u, db) });
     }
@@ -2928,6 +4308,10 @@ async function handleApi(req, res, url) {
       if (!u) return json(res, 400, { ok: false, error: "Player not found" });
       if (isHeadAdmin(u)) return json(res, 400, { ok: false, error: "Already a head admin" });
       addRole(u, "head_admin");
+      recordStaff(db, user, "assign_head_admin", {
+        summary: `Made ${u.name} a Head Admin`,
+        targetUserId: u.id,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, user: publicUser(u, db) });
     }
@@ -2939,6 +4323,10 @@ async function handleApi(req, res, url) {
         if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can remove Head Admins" });
         if (!isHeadAdmin(u)) return json(res, 400, { ok: false, error: "Not a head admin" });
         removeRole(u, "head_admin");
+        recordStaff(db, user, "revoke_head_admin", {
+          summary: `Removed ${u.name} as Head Admin`,
+          targetUserId: u.id,
+        });
         persistDb(db);
         return json(res, 200, { ok: true, user: publicUser(u, db) });
       }
@@ -2953,6 +4341,10 @@ async function handleApi(req, res, url) {
         }
         const request = { id: nextId(db.approvals), kind: "remove_owner", targetUserId: u.id, leagueId: null, requestedById: user.id, createdAt: new Date().toISOString() };
         db.approvals.push(request);
+        recordStaff(db, user, "request_remove_owner", {
+          summary: `Asked ${u.name} to approve owner removal`,
+          targetUserId: u.id,
+        });
         writeDb(db);
         return json(res, 200, { ok: true, pending: true, approval: publicApproval(request, db) });
       }
@@ -2963,6 +4355,11 @@ async function handleApi(req, res, url) {
         u.adminLeagueIds = adminLeagueIds(u).filter((id) => id !== leagueId);
         if (!leagueId) u.adminLeagueIds = [];
         syncAdminLeagues(u);
+        recordStaff(db, user, "revoke_admin", {
+          summary: `Removed ${u.name} as Division Admin`,
+          leagueId: leagueId || null,
+          targetUserId: u.id,
+        });
         persistDb(db);
         return json(res, 200, { ok: true, user: publicUser(u, db) });
       }
@@ -2973,6 +4370,11 @@ async function handleApi(req, res, url) {
         }
         const request = { id: nextId(db.approvals), kind: "remove_division_admin", targetUserId: u.id, leagueId: leagueId || null, requestedById: user.id, createdAt: new Date().toISOString() };
         db.approvals.push(request);
+        recordStaff(db, user, "request_remove_admin", {
+          summary: `Requested removal of ${u.name} as Division Admin`,
+          leagueId: leagueId || null,
+          targetUserId: u.id,
+        });
         writeDb(db);
         return json(res, 200, { ok: true, pending: true, approval: publicApproval(request, db) });
       }
@@ -2991,6 +4393,11 @@ async function handleApi(req, res, url) {
       if (action === "reject") {
         if (!isApprover && !isRequester) return json(res, 403, { ok: false, error: "You cannot dismiss this request" });
         db.approvals.splice(idx, 1);
+        recordStaff(db, user, "reject_removal", {
+          summary: `Dismissed ${a.kind === "remove_owner" ? "owner" : "admin"} removal${target ? ` for ${target.name}` : ""}`,
+          targetUserId: a.targetUserId,
+          leagueId: a.leagueId || null,
+        });
         writeDb(db);
         return json(res, 200, { ok: true, dismissed: true });
       }
@@ -3011,6 +4418,11 @@ async function handleApi(req, res, url) {
         syncAdminLeagues(target);
       }
       db.approvals.splice(idx, 1);
+      recordStaff(db, user, "approve_removal", {
+        summary: `Approved ${a.kind === "remove_owner" ? "owner" : "admin"} removal of ${target.name}`,
+        targetUserId: target.id,
+        leagueId: a.leagueId || null,
+      });
       persistDb(db);
       return json(res, 200, { ok: true, user: publicUser(target, db) });
     }
@@ -3028,20 +4440,35 @@ async function handleApi(req, res, url) {
         request.status = "dismissed";
         request.resolvedAt = new Date().toISOString();
         request.resolvedById = user.id;
+        recordStaff(db, user, "dismiss_request", {
+          summary: `Dismissed ${request.kind} request from ${u.name}`,
+          targetUserId: u.id,
+          leagueId: request.leagueId || null,
+        });
         writeDb(db);
         return json(res, 200, { ok: true, user: publicUser(u, db) });
       }
+      let droppedByes = 0;
       if (request.kind === "drop") {
         if (!canOverride(user)) return json(res, 403, { ok: false, error: "Only owners and head admins can drop a player from a league" });
         if (isDropAllRequest(request)) {
           unplaceUserFromLeagues(u);
+          droppedByes = vacatePlayerFixtures(db, u, 0);
         } else {
           const leagueId = Number(request.leagueId);
-          if (userLeagueIds(u).includes(leagueId)) unplaceUserFromLeagues(u, leagueId);
+          if (userLeagueIds(u).includes(leagueId)) {
+            unplaceUserFromLeagues(u, leagueId);
+            droppedByes = vacatePlayerFixtures(db, u, leagueId);
+          }
         }
         for (const appn of db.applications.filter((a) => a.userId === u.id)) {
           appn.status = isFullyPlaced(db, u) ? "placed" : "pending";
         }
+      } else if (request.kind === "injury") {
+        if (!canOverride(user)) return json(res, 403, { ok: false, error: "Only owners and head admins can place a player on the injured list" });
+        const marked = markPlayerInjured(db, u, isInjuryAllRequest(request) ? 0 : Number(request.leagueId));
+        if (marked.error) return json(res, 400, { ok: false, error: marked.error });
+        droppedByes = marked.byes || 0;
       } else if (request.kind === "join") {
         if (!placedRegionalIds(db, u).includes(Number(request.regionalId))) {
           return json(res, 400, { ok: false, error: "Place them in that regional first, then mark this done." });
@@ -3051,46 +4478,131 @@ async function handleApi(req, res, url) {
       request.resolvedAt = new Date().toISOString();
       request.resolvedById = user.id;
       resolveMatchingLeagueRequests(db, u);
+      recordStaff(db, user, request.kind === "injury" ? "injury_list" : "resolve_request", {
+        summary: request.kind === "injury" ? `Placed ${u.name} on the injured list` : `Marked ${request.kind} request from ${u.name} done`,
+        targetUserId: u.id,
+        leagueId: request.leagueId || null,
+      });
       writeDb(db);
-      return json(res, 200, { ok: true, user: publicUser(u, db) });
+      return json(res, 200, { ok: true, user: publicUser(u, db), byes: droppedByes, kind: request.kind });
+    }
+    if (method === "POST" && p === "/api/admin/injury") {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can update the injured list" });
+      const u = db.users.find((x) => x.id === Number(body.userId));
+      if (!u) return json(res, 400, { ok: false, error: "Player not found" });
+      const rawLeague = body.leagueId;
+      const leagueId = rawLeague === "" || rawLeague == null || rawLeague === "all" ? 0 : Number(rawLeague);
+      const marked = markPlayerInjured(db, u, leagueId);
+      if (marked.error) return json(res, 400, { ok: false, error: marked.error });
+      if (marked.already) return json(res, 400, { ok: false, error: "Already on the injured list for that division" });
+      resolveMatchingLeagueRequests(db, u);
+      recordStaff(db, user, "injury_list", {
+        summary: `Placed ${u.name} on the injured list`,
+        targetUserId: u.id,
+        leagueId: leagueId || null,
+      });
+      writeDb(db);
+      return json(res, 200, { ok: true, user: publicUser(u, db), byes: marked.byes || 0 });
+    }
+    if (method === "POST" && p === "/api/admin/injury/clear") {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can update the injured list" });
+      const u = db.users.find((x) => x.id === Number(body.userId));
+      if (!u) return json(res, 400, { ok: false, error: "Player not found" });
+      const rawLeague = body.leagueId;
+      const leagueId = rawLeague === "" || rawLeague == null || rawLeague === "all" ? 0 : Number(rawLeague);
+      const cleared = clearPlayerInjury(db, u, leagueId);
+      if (cleared.error) return json(res, 400, { ok: false, error: cleared.error });
+      recordStaff(db, user, "clear_injury", {
+        summary: `Returned ${u.name} from the injured list`,
+        targetUserId: u.id,
+        leagueId: leagueId || null,
+      });
+      writeDb(db);
+      return json(res, 200, { ok: true, user: publicUser(u, db), restored: cleared.restored || 0 });
     }
     if (method === "POST" && p === "/api/admin/place-player") {
       const u = db.users.find((x) => x.id === Number(body.userId));
       const league = db.leagues.find((l) => l.id === Number(body.leagueId));
       if (!u || !league) return json(res, 400, { ok: false, error: "Invalid player or league" });
       if (!managesLeague(user, league.id)) return json(res, 403, { ok: false, error: "You can only place players in your league" });
+      const beforeLeagues = userLeagueIds(u);
+      const alreadyThere = beforeLeagues.includes(Number(league.id));
       const placeError = placeUserInLeague(db, u, league);
       if (placeError) return json(res, 400, { ok: false, error: placeError });
+      const afterLeagues = userLeagueIds(u);
+      for (const id of beforeLeagues) {
+        if (!afterLeagues.includes(id)) vacatePlayerFixtures(db, u, id);
+      }
+      syncInjuryVacancies(db);
+      const filledSeat = alreadyThere ? null : claimVacantSeat(db, u, league.id);
       const apps = db.applications.filter((a) => a.userId === u.id || a.id === Number(body.applicationId));
       for (const appn of apps) {
         appn.status = isFullyPlaced(db, u) ? "placed" : "pending";
       }
       resolveMatchingLeagueRequests(db, u);
+      recordStaff(db, user, "place_player", {
+        summary: filledSeat
+          ? `Placed ${u.name} in ${leagueTitle(db, league)}, taking over ${takenSeatPhrase(filledSeat)}`
+          : `Placed ${u.name} in ${leagueTitle(db, league)}`,
+        leagueId: league.id,
+        targetUserId: u.id,
+      });
       writeDb(db);
-      return json(res, 200, { ok: true, user: publicUser(u, db), fullyPlaced: isFullyPlaced(db, u) });
+      return json(res, 200, { ok: true, user: publicUser(u, db), fullyPlaced: isFullyPlaced(db, u), filledSeat });
     }
     if (method === "POST" && p === "/api/admin/fixtures") {
       const leagueId = Number(body.leagueId);
       if (!managesLeague(user, leagueId)) return json(res, 403, { ok: false, error: "You can only create fixtures in your league" });
-      const home = db.users.find((x) => x.id === Number(body.homeId));
-      const away = db.users.find((x) => x.id === Number(body.awayId));
-      if (!home || !away || home.id === away.id) return json(res, 400, { ok: false, error: "Choose two different players" });
-      if (!inLeague(home, leagueId) || !inLeague(away, leagueId)) {
-        return json(res, 400, { ok: false, error: "Both players must already be placed in that league" });
+      const fixtureDate = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      if (isHolidayHoldDate(fixtureDate)) return json(res, 400, { ok: false, error: HOLIDAY_HOLD_ERROR });
+      const homeBye = String(body.homeId || "").trim().toLowerCase() === "bye";
+      const awayBye = String(body.awayId || "").trim().toLowerCase() === "bye";
+      if (homeBye && awayBye) return json(res, 400, { ok: false, error: "A bye needs one player" });
+      let home = null;
+      let away = null;
+      if (homeBye || awayBye) {
+        const player = db.users.find((x) => x.id === Number(homeBye ? body.awayId : body.homeId));
+        if (!player) return json(res, 400, { ok: false, error: "Choose the player who has the bye" });
+        if (!inLeague(player, leagueId)) return json(res, 400, { ok: false, error: "That player must already be placed in that league" });
+        if (isInjuredIn(player, leagueId)) return json(res, 400, { ok: false, error: "That player is on the injured list" });
+        if (homeBye) away = player;
+        else home = player;
+      } else {
+        home = db.users.find((x) => x.id === Number(body.homeId));
+        away = db.users.find((x) => x.id === Number(body.awayId));
+        if (!home || !away || home.id === away.id) return json(res, 400, { ok: false, error: "Choose two different players" });
+        if (!inLeague(home, leagueId) || !inLeague(away, leagueId)) {
+          return json(res, 400, { ok: false, error: "Both players must already be placed in that league" });
+        }
+        if (isInjuredIn(home, leagueId) || isInjuredIn(away, leagueId)) {
+          return json(res, 400, { ok: false, error: "That player is on the injured list" });
+        }
       }
+      const bye = homeBye || awayBye;
       const fixture = newFixture({
         id: Math.max(0, ...db.fixtures.map((f) => f.id)) + 1,
         leagueId,
         week: Number(body.week) || 1,
         season: Number(body.season) || 1,
-        homeId: home.id,
-        awayId: away.id,
+        homeId: home?.id || null,
+        awayId: away?.id || null,
+        bye,
+        status: bye ? "bye" : "scheduled",
         date: body.date || new Date().toISOString().slice(0, 10),
-        time: String(body.time || "").slice(0, 5),
-        skipVisitorAccept: flagOn(body.skipVisitorAccept),
+        time: bye ? "" : String(body.time || "").slice(0, 5),
+        skipVisitorAccept: bye ? false : flagOn(body.skipVisitorAccept),
         weekStart: body.date || new Date().toISOString().slice(0, 10),
       });
       db.fixtures.push(fixture);
+      const homeLabel = homeBye ? "Bye" : shotByName(db, home.id);
+      const awayLabel = awayBye ? "Bye" : shotByName(db, away.id);
+      recordStaff(db, user, "create_fixture", {
+        summary: bye
+          ? `Added a bye for ${home?.name || away?.name} (week ${fixture.week})`
+          : `Created ${homeLabel} vs ${awayLabel} (week ${fixture.week})`,
+        leagueId,
+        fixtureId: fixture.id,
+      });
       writeDb(db);
       return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
     }
@@ -3099,8 +4611,17 @@ async function handleApi(req, res, url) {
       if (!managesLeague(user, leagueId)) return json(res, 403, { ok: false, error: "You can only generate fixtures in your league" });
       const league = db.leagues.find((l) => l.id === leagueId);
       if (!league) return json(res, 400, { ok: false, error: "League not found" });
-      const players = db.users.filter((u) => inLeague(u, leagueId));
-      if (players.length < 2) return json(res, 400, { ok: false, error: "Place at least two players in this league first" });
+      const roster = db.users.filter((u) => inLeague(u, leagueId));
+      const players = roster.filter((u) => !isInjuredIn(u, leagueId));
+      if (players.length < 2) {
+        return json(res, 400, {
+          ok: false,
+          error:
+            roster.length >= 2
+              ? "Not enough players are available. Players on the injured list keep their spot and are left out of this draw."
+              : "Place at least two players in this league first",
+        });
+      }
       const season = Number(body.season) || 1;
       // One season of fixtures per league. Block generating a different season
       // while another season's fixtures still exist (clear them first).
@@ -3119,13 +4640,16 @@ async function handleApi(req, res, url) {
       const weekGapDays = 7;
       if (replaceScheduled) {
         const keep = [];
+        const removedIds = [];
         for (const f of db.fixtures) {
           if (f.leagueId === leagueId && Number(f.season || 1) === season && f.status === "scheduled" && shotCount(f) === 0) {
+            removedIds.push(f.id);
             continue;
           }
           keep.push(f);
         }
         db.fixtures = keep;
+        forgetFixtureSeats(db, removedIds);
       }
       const existing = new Set(
         db.fixtures
@@ -3135,9 +4659,11 @@ async function handleApi(req, res, url) {
       const weeks = roundRobinWeeks(players.map((p) => p.id), { doubleRound });
       let nextId = Math.max(0, ...db.fixtures.map((f) => f.id)) + 1;
       const created = [];
+      let cursor = String(startDate).slice(0, 10);
       weeks.forEach((matches, index) => {
         const week = index + 1;
-        const date = addDays(startDate, (week - 1) * weekGapDays);
+        const date = skipHolidayHoldDate(cursor);
+        cursor = addDays(date, weekGapDays);
         for (const m of matches) {
           const key = pairingKey(m.homeId, m.awayId);
           if (existing.has(key)) continue;
@@ -3156,6 +4682,10 @@ async function handleApi(req, res, url) {
           created.push(fixture);
         }
       });
+      recordStaff(db, user, "generate_fixtures", {
+        summary: `Generated ${created.length} fixture${created.length === 1 ? "" : "s"} (${weeks.length} weeks) in ${leagueTitle(db, league)}`,
+        leagueId,
+      });
       writeDb(db);
       return json(res, 200, {
         ok: true,
@@ -3165,11 +4695,41 @@ async function handleApi(req, res, url) {
         fixtures: created.map((f) => withNames(db, f)),
       });
     }
+    const declineStats = p.match(/^\/api\/admin\/fixtures\/(\d+)\/decline-stats$/);
+    if (method === "POST" && declineStats) {
+      const fixture = db.fixtures.find((f) => f.id === Number(declineStats[1]));
+      if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
+      if (!managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your league" });
+      if (fixture.status !== "submitted") {
+        return json(res, 400, { ok: false, error: "Only player-verified stats can be declined" });
+      }
+      const note = String(body.note || "").trim().slice(0, 400);
+      clearResultSubmission(fixture);
+      fixture.resubmitRequest = {
+        requestedBy: user.id,
+        requestedAt: new Date().toISOString(),
+        note,
+      };
+      const pair = `${shotByName(db, fixture.homeId) || "Home"} vs ${shotByName(db, fixture.awayId) || "Away"}`;
+      recordStaff(db, user, "decline_stats", {
+        summary: `Declined stats for ${pair} and asked them to resubmit`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
+      const declineMail = statsActionMessages(db, fixture, "resubmit_declined");
+      writeDb(db);
+      dispatchNotifications(declineMail);
+      return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
+    }
     const confirmMatch = p.match(/^\/api\/admin\/fixtures\/(\d+)\/result$/);
     if (method === "POST" && confirmMatch) {
       const fixture = db.fixtures.find((f) => f.id === Number(confirmMatch[1]));
       if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
       if (!managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your league" });
+      if (isByeFixture(fixture)) return json(res, 400, { ok: false, error: "This week is a bye — there is no match to score" });
+      if (!canOverride(user) && fixture.status !== "submitted") {
+        return json(res, 400, { ok: false, error: "Wait for the opposing player to verify the submitted stats" });
+      }
       if (!canOverride(user) && shotCount(fixture) < 2 && !(fixture.status === "submitted" && shotCount(fixture) >= 1)) {
         return json(res, 400, { ok: false, error: "Wait for both match screenshots" });
       }
@@ -3178,14 +4738,26 @@ async function handleApi(req, res, url) {
       if (legsError) return json(res, 400, { ok: false, error: legsError });
       const wasPlayed = fixture.status === "played";
       applyMatchStats(fixture, body);
+      fixture.byeAwarded = false;
+      fixture.byeAwardedAt = null;
       fixture.status = "played";
       fixture.confirmedBy = user.id;
       fixture.confirmedAt = new Date().toISOString();
       fixture.extractedStats = fixture.extractedStats ? { ...fixture.extractedStats, pending: false, verifiedBy: user.id, verifiedAt: fixture.confirmedAt } : null;
+      fixture.resubmitRequest = null;
       if (canOverride(user) && wasPlayed) {
         fixture.overwrittenBy = user.id;
         fixture.overwrittenAt = fixture.confirmedAt;
       }
+      const pair = `${shotByName(db, fixture.homeId) || "Home"} vs ${shotByName(db, fixture.awayId) || "Away"}`;
+      const score = `${Number(body.homeLegs)}–${Number(body.awayLegs)}`;
+      recordStaff(db, user, wasPlayed ? "override_result" : "approve_result", {
+        summary: wasPlayed
+          ? `Changed result for ${pair} to ${score}`
+          : `Approved ${pair} ${score}`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
       writeDb(db);
       return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
     }
@@ -3226,10 +4798,22 @@ async function handleApi(req, res, url) {
         country: "",
         avatarFile: null,
         avatarUpdatedAt: null,
+        notifyPrefs: blankAlertPrefs(true),
+        phone: "",
+        phoneVerifiedAt: null,
+        pushSubscriptions: [],
       };
+      const filledSeat = league ? claimVacantSeat(db, created, league.id) : null;
       db.users.push(created);
+      recordStaff(db, user, "create_player", {
+        summary: filledSeat
+          ? `Created player ${created.name}, taking over ${takenSeatPhrase(filledSeat)}`
+          : `Created player ${created.name}`,
+        targetUserId: created.id,
+        leagueId: created.leagueId || null,
+      });
       writeDb(db);
-      return json(res, 200, { ok: true, user: publicUser(created, db) });
+      return json(res, 200, { ok: true, user: publicUser(created, db), filledSeat });
     }
     if (method === "POST" && p === "/api/admin/unplace-player") {
       if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can remove players from a league" });
@@ -3244,12 +4828,19 @@ async function handleApi(req, res, url) {
       } else {
         unplaceUserFromLeagues(u);
       }
+      const byes = vacatePlayerFixtures(db, u, leagueId);
       for (const appn of db.applications.filter((a) => a.userId === u.id)) {
         appn.status = isFullyPlaced(db, u) ? "placed" : "pending";
       }
       resolveMatchingLeagueRequests(db, u);
+      const byeNote = byes ? ` ${byes} unplayed match${byes === 1 ? "" : "es"} now a bye until that seat is filled.` : "";
+      recordStaff(db, user, "unplace_player", {
+        summary: (leagueId ? `Unplaced ${u.name} from ${leagueTitle(db, db.leagues.find((l) => l.id === leagueId) || { name: "league" })}` : `Unplaced ${u.name} from all leagues`) + byeNote,
+        targetUserId: u.id,
+        leagueId: leagueId || null,
+      });
       writeDb(db);
-      return json(res, 200, { ok: true, user: publicUser(u, db) });
+      return json(res, 200, { ok: true, user: publicUser(u, db), byes });
     }
     if (method === "POST" && p === "/api/admin/delete-player") {
       if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can delete players" });
@@ -3257,12 +4848,17 @@ async function handleApi(req, res, url) {
       if (!u) return json(res, 400, { ok: false, error: "Player not found" });
       if (isOwner(u)) return json(res, 400, { ok: false, error: "Owners cannot be deleted here" });
       if (u.avatarFile) removeUpload(u.avatarFile);
-      db.fixtures = db.fixtures.filter((f) => f.homeId !== u.id && f.awayId !== u.id);
+      const byes = vacatePlayerFixtures(db, u, 0);
       db.applications = db.applications.filter((a) => a.userId !== u.id);
       db.adminProfiles = (db.adminProfiles || []).filter((p) => Number(p.userId) !== Number(u.id));
       db.users = db.users.filter((x) => x.id !== u.id);
+      const byeNote = byes ? ` ${byes} unplayed match${byes === 1 ? "" : "es"} now a bye until that seat is filled.` : "";
+      recordStaff(db, user, "delete_player", {
+        summary: `Deleted player ${u.name}.${byeNote}`,
+        targetUserId: u.id,
+      });
       persistDb(db);
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, byes });
     }
     const clearMatch = p.match(/^\/api\/admin\/fixtures\/(\d+)\/clear$/);
     if (method === "POST" && clearMatch) {
@@ -3270,10 +4866,25 @@ async function handleApi(req, res, url) {
       const fixture = db.fixtures.find((f) => f.id === Number(clearMatch[1]));
       if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
       if (!managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your league" });
+      const wasByeWin = Boolean(fixture.byeAwarded);
       clearMatchStats(fixture);
-      fixture.status = shotCount(fixture) >= 2 ? "submitted" : "scheduled";
+      fixture.byeAwarded = false;
+      fixture.byeAwardedAt = null;
       fixture.confirmedBy = null;
       fixture.confirmedAt = null;
+      if (wasByeWin && !(Number(fixture.homeId) && Number(fixture.awayId))) {
+        fixture.bye = true;
+        fixture.status = "bye";
+        awardByeWin(fixture, db.fixtures, new Date());
+      } else {
+        fixture.status = shotCount(fixture) >= 2 ? "submitted" : "scheduled";
+        fixture.bye = false;
+      }
+      recordStaff(db, user, "clear_result", {
+        summary: `Cleared result for ${shotByName(db, fixture.homeId) || "Home"} vs ${shotByName(db, fixture.awayId) || "Away"}`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
       writeDb(db);
       return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
     }
@@ -3290,6 +4901,11 @@ async function handleApi(req, res, url) {
       }
       const ids = new Set(toRemove.map((f) => f.id));
       db.fixtures = db.fixtures.filter((f) => !ids.has(f.id));
+      forgetFixtureSeats(db, [...ids]);
+      recordStaff(db, user, "clear_league", {
+        summary: `Cleared ${toRemove.length} fixture${toRemove.length === 1 ? "" : "s"} from ${leagueTitle(db, league)}${season ? ` season ${season}` : ""}`,
+        leagueId,
+      });
       writeDb(db);
       return json(res, 200, { ok: true, removed: toRemove.length });
     }
@@ -3299,6 +4915,114 @@ async function handleApi(req, res, url) {
       if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
       if (!managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your league" });
       fixture.skipVisitorAccept = flagOn(body.skipVisitorAccept);
+      recordStaff(db, user, "skip_accept", {
+        summary: `${fixture.skipVisitorAccept ? "Skipped" : "Restored"} visitor accept for ${shotByName(db, fixture.homeId) || "Home"} vs ${shotByName(db, fixture.awayId) || "Away"}`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
+      writeDb(db);
+      return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
+    }
+    const noticeMatch = p.match(/^\/api\/admin\/fixtures\/(\d+)\/notice$/);
+    if (method === "POST" && noticeMatch) {
+      const fixture = db.fixtures.find((f) => f.id === Number(noticeMatch[1]));
+      if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
+      if (!managesLeague(user, fixture.leagueId)) return json(res, 403, { ok: false, error: "Not your league" });
+      const text = cleanFixtureNotice(body.text);
+      if (text.length > 400) return json(res, 400, { ok: false, error: "Keep the notice to 400 characters" });
+      const homeLabel = fixtureSideLabel(db, fixture, "home") || "Home";
+      const awayLabel = fixtureSideLabel(db, fixture, "away") || "Away";
+      if (!text) {
+        fixture.staffNotice = "";
+        fixture.staffNoticeAt = "";
+        fixture.staffNoticeBy = null;
+        recordStaff(db, user, "clear_fixture_notice", {
+          summary: `Cleared the notice on ${homeLabel} vs ${awayLabel}`,
+          fixtureId: fixture.id,
+          leagueId: fixture.leagueId,
+        });
+      } else {
+        fixture.staffNotice = text;
+        fixture.staffNoticeAt = new Date().toISOString();
+        fixture.staffNoticeBy = user.id;
+        recordStaff(db, user, "fixture_notice", {
+          summary: `Posted a notice on ${homeLabel} vs ${awayLabel}: ${text.slice(0, 80)}`,
+          fixtureId: fixture.id,
+          leagueId: fixture.leagueId,
+        });
+      }
+      writeDb(db);
+      return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
+    }
+    const editMatch = p.match(/^\/api\/admin\/fixtures\/(\d+)$/);
+    if (method === "POST" && editMatch) {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can edit fixtures" });
+      const fixture = db.fixtures.find((f) => f.id === Number(editMatch[1]));
+      if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
+      const week = Number(body.week);
+      if (!Number.isInteger(week) || week < 1) return json(res, 400, { ok: false, error: "Enter a week number" });
+      const weekStart = String(body.weekStart || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) return json(res, 400, { ok: false, error: "Enter the week start date" });
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || "").slice(0, 10)) ? String(body.date).slice(0, 10) : weekStart;
+      if (isHolidayHoldDate(weekStart) || isHolidayHoldDate(date)) {
+        return json(res, 400, { ok: false, error: HOLIDAY_HOLD_ERROR });
+      }
+      const homeBye = String(body.homeId || "").trim().toLowerCase() === "bye";
+      const awayBye = String(body.awayId || "").trim().toLowerCase() === "bye";
+      if (homeBye && awayBye) return json(res, 400, { ok: false, error: "A bye needs one player" });
+      const provisionalBye = Boolean(fixture.byeAwarded);
+      const played = fixture.status === "played" && !provisionalBye;
+      if (played && (homeBye || awayBye)) return json(res, 400, { ok: false, error: "A played match needs both players" });
+      const resolveSide = (raw, isBye) => {
+        if (isBye) return { user: null };
+        const player = db.users.find((x) => x.id === Number(raw));
+        if (!player) return { error: "Choose both players" };
+        if (!inLeague(player, fixture.leagueId)) return { error: "Both players must already be placed in that league" };
+        const alreadyOnFixture = Number(fixture.homeId) === Number(player.id) || Number(fixture.awayId) === Number(player.id);
+        if (isInjuredIn(player, fixture.leagueId) && !alreadyOnFixture) return { error: "That player is on the injured list" };
+        return { user: player };
+      };
+      const homeSide = resolveSide(body.homeId, homeBye);
+      const awaySide = resolveSide(body.awayId, awayBye);
+      if (homeSide.error) return json(res, 400, { ok: false, error: homeSide.error });
+      if (awaySide.error) return json(res, 400, { ok: false, error: awaySide.error });
+      if (homeSide.user && awaySide.user && homeSide.user.id === awaySide.user.id) {
+        return json(res, 400, { ok: false, error: "Choose two different players" });
+      }
+      const legsSent = body.homeLegs !== undefined && body.homeLegs !== "" && body.awayLegs !== undefined && body.awayLegs !== "";
+      if (played && legsSent) {
+        const legsError = validateLegs(body.homeLegs, body.awayLegs);
+        if (legsError) return json(res, 400, { ok: false, error: legsError });
+      }
+      fixture.week = week;
+      fixture.weekStart = weekStart;
+      fixture.date = date;
+      fixture.time = homeBye || awayBye ? "" : String(body.time || "").slice(0, 5);
+      fixture.homeId = homeSide.user?.id || null;
+      fixture.awayId = awaySide.user?.id || null;
+      if (homeBye || awayBye) {
+        releaseOpenMatch(fixture);
+        fixture.homeId = homeSide.user?.id || null;
+        fixture.awayId = awaySide.user?.id || null;
+      } else if (provisionalBye || fixture.status === "bye") {
+        if (provisionalBye) undoByeAward(fixture);
+        fixture.bye = false;
+        fixture.status = "scheduled";
+        fixture.notify = freshFixtureNotify();
+      }
+      if (played && legsSent) {
+        fixture.homeLegs = Number(body.homeLegs);
+        fixture.awayLegs = Number(body.awayLegs);
+        fixture.status = "played";
+        fixture.bye = false;
+      }
+      const homeLabel = homeBye ? "Bye" : homeSide.user.name;
+      const awayLabel = awayBye ? "Bye" : awaySide.user.name;
+      recordStaff(db, user, "edit_fixture", {
+        summary: `Edited ${homeLabel} vs ${awayLabel} (week ${fixture.week})`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
       writeDb(db);
       return json(res, 200, { ok: true, fixture: withNames(db, fixture) });
     }
@@ -3310,7 +5034,13 @@ async function handleApi(req, res, url) {
       if (!fixture) return json(res, 404, { ok: false, error: "Fixture not found" });
       removeUpload(shotFile(fixture, 1));
       removeUpload(shotFile(fixture, 2));
+      recordStaff(db, user, "delete_fixture", {
+        summary: `Deleted ${shotByName(db, fixture.homeId) || "Home"} vs ${shotByName(db, fixture.awayId) || "Away"}`,
+        fixtureId: fixture.id,
+        leagueId: fixture.leagueId,
+      });
       db.fixtures = db.fixtures.filter((f) => f.id !== id);
+      forgetFixtureSeats(db, [id]);
       writeDb(db);
       return json(res, 200, { ok: true });
     }
@@ -3319,16 +5049,126 @@ async function handleApi(req, res, url) {
       const title = String(body.title || "").trim();
       const text = String(body.body ?? "");
       if (!title || !text.trim()) return json(res, 400, { ok: false, error: "Title and body are required" });
-      const item = {
-        id: Math.max(0, ...db.announcements.map((a) => a.id)) + 1,
-        title,
-        body: text,
-        createdAt: new Date().toISOString(),
-        postedById: user.id,
-      };
-      db.announcements.unshift(item);
+      const item = addAnnouncement(db, user, { title, body: text });
       writeDb(db);
       return json(res, 200, { ok: true, announcement: item });
+    }
+    if (method === "POST" && p === "/api/admin/tournaments") {
+      const access = canOverride(user) ? { override: true } : { override: false, leagueIds: adminLeagueIds(user) };
+      const result = createTournament(db, user, body, access);
+      if (!result.error && result.tournament) {
+        const copy = tournamentNewsCopy(db, result.tournament, body?.tz);
+        addAnnouncement(db, user, { ...copy, tournamentId: result.tournament.id });
+      }
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "post_tournament",
+        summary: `Posted tournament “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const updateTournamentMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/update$/);
+    if (method === "POST" && updateTournamentMatch) {
+      if (denyTournamentManager(res, db, user, updateTournamentMatch[1])) return;
+      const existing = findTournament(db, updateTournamentMatch[1]);
+      const result = updateTournament(db, updateTournamentMatch[1], body);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "update_tournament",
+        summary: `Updated tournament “${tournamentTitle(result.tournament || existing)}”`,
+      });
+    }
+    const deleteTournamentMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/delete$/);
+    if (method === "POST" && deleteTournamentMatch) {
+      if (denyTournamentManager(res, db, user, deleteTournamentMatch[1])) return;
+      const result = deleteTournament(db, deleteTournamentMatch[1]);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "delete_tournament",
+        summary: `Removed tournament “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const poolsMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/pools$/);
+    if (method === "POST" && poolsMatch) {
+      if (denyTournamentManager(res, db, user, poolsMatch[1])) return;
+      const result = saveAvgPools(db, poolsMatch[1], body);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_pools",
+        summary: `Updated average pools for “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const drawMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/teams\/draw$/);
+    if (method === "POST" && drawMatch) {
+      if (denyTournamentManager(res, db, user, drawMatch[1])) return;
+      const result = drawTournamentPartners(db, drawMatch[1]);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_teams",
+        summary: `Drew partners for “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const balanceMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/teams\/balance$/);
+    if (method === "POST" && balanceMatch) {
+      if (denyTournamentManager(res, db, user, balanceMatch[1])) return;
+      const result = balanceTournamentTeams(db, balanceMatch[1]);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_teams",
+        summary: `Balanced teams for “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const teamsMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/teams$/);
+    if (method === "POST" && teamsMatch) {
+      if (denyTournamentManager(res, db, user, teamsMatch[1])) return;
+      const result = saveTournamentTeams(db, teamsMatch[1], body);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_teams",
+        summary: `Edited teams for “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const swapMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/bracket\/swap$/);
+    if (method === "POST" && swapMatch) {
+      if (denyTournamentManager(res, db, user, swapMatch[1])) return;
+      const result = swapTournamentTeams(db, swapMatch[1], body);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_bracket",
+        summary: `Switched two teams in “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const bracketMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/bracket$/);
+    if (method === "POST" && bracketMatch) {
+      if (denyTournamentManager(res, db, user, bracketMatch[1])) return;
+      const result = generateTournamentBracket(db, bracketMatch[1], { replace: body.replace === true || body.replace === "1" || body.replace === 1 });
+      const left = result.unpairedCount || 0;
+      const extra = left ? ` ${left} player${left === 1 ? "" : "s"} left out of the draw.` : "";
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_bracket",
+        summary: `Generated brackets for “${tournamentTitle(result.tournament)}”.${extra}`,
+      });
+    }
+    const homePodiumMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/home-podium$/);
+    if (method === "POST" && homePodiumMatch) {
+      if (!isOwner(user)) return json(res, 403, { ok: false, error: "Only owners can remove the winners post from Home" });
+      const result = hideHomePodium(db, homePodiumMatch[1]);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "hide_home_podium",
+        summary: `Removed the Home winners post for “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const thirdPlaceMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/third-place$/);
+    if (method === "POST" && thirdPlaceMatch) {
+      if (denyTournamentManager(res, db, user, thirdPlaceMatch[1])) return;
+      const result = setTournamentThirdPlace(db, thirdPlaceMatch[1], body);
+      const named = Array.isArray(result.tournament?.thirdPlace?.playerIds) && result.tournament.thirdPlace.playerIds.length === 2;
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_third",
+        summary: named
+          ? `Named the 3rd-place pair in “${tournamentTitle(result.tournament)}”`
+          : `Cleared 3rd place in “${tournamentTitle(result.tournament)}”`,
+      });
+    }
+    const tournamentResultMatch = p.match(/^\/api\/admin\/tournaments\/(\d+)\/matches\/([A-Za-z0-9-]+)$/);
+    if (method === "POST" && tournamentResultMatch) {
+      if (denyTournamentManager(res, db, user, tournamentResultMatch[1])) return;
+      const result = recordTournamentResult(db, tournamentResultMatch[1], tournamentResultMatch[2], body);
+      return respondTournament(res, db, user, result, result.error ? null : {
+        action: "tournament_result",
+        summary: `Recorded a result in “${tournamentTitle(result.tournament)}”`,
+      });
     }
     const deleteNews = p.match(/^\/api\/admin\/announcements\/(\d+)\/delete$/);
     if (method === "POST" && deleteNews) {
@@ -3337,6 +5177,9 @@ async function handleApi(req, res, url) {
       const found = db.announcements.find((a) => a.id === id);
       if (!found) return json(res, 404, { ok: false, error: "Announcement not found" });
       db.announcements = db.announcements.filter((a) => a.id !== id);
+      recordStaff(db, user, "delete_news", {
+        summary: `Deleted news “${String(found.title || "").slice(0, 80)}”`,
+      });
       writeDb(db);
       return json(res, 200, { ok: true });
     }
@@ -3355,7 +5198,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname === "/health") return json(res, 200, { ok: true });
-    if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
+    if (url.pathname.startsWith("/api/")) return await enqueueDb(() => handleApi(req, res, url));
     if (serveStatic(req, res, url.pathname)) return;
     const index = path.join(publicDir, "index.html");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -3379,13 +5222,17 @@ server.listen(port, host, () => {
     console.log("Railway data stays on the /data volume. Attach a volume at /data so signups survive deploys.");
   }
   warmPdcTicker();
-  const emailCfg = emailConfigStatus();
-  if (emailCfg.configured) {
-    console.log(`Email notifications: ON — sending via Resend as ${emailCfg.from} (tz ${emailCfg.timezone}, reminder ${emailCfg.reminderMinutes} min).`);
+  const alertCfg = alertsConfigStatus();
+  if (alertCfg.configured) {
+    console.log(`Email notifications: ON — sending via Resend as ${alertCfg.from} (tz ${alertCfg.timezone}, reminder ${alertCfg.reminderMinutes} min).`);
   } else {
     console.log("Email notifications: OFF — EMAIL_API_KEY not set; notifications are logged only, not emailed.");
   }
-  if (emailCfg.warning) console.warn(`Email notifications WARNING: ${emailCfg.warning}`);
+  if (alertCfg.warning) console.warn(`Email notifications WARNING: ${alertCfg.warning}`);
+  if (alertCfg.sms.configured) console.log(`SMS notifications: ON — Twilio from ${alertCfg.sms.from}.`);
+  else console.log("SMS notifications: OFF — TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, or TWILIO_FROM not set; texts are logged only.");
+  if (alertCfg.push.configured) console.log(`Phone alerts: ON — Web Push VAPID subject ${alertCfg.push.subject}.`);
+  else console.log("Phone alerts: OFF — VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY not set; push is logged only.");
   if (postgresConfigured()) console.log("Postgres backups: ON — snapshots go to DATABASE_URL after each save.");
   else console.log("Postgres backups: OFF — add a Railway PostgreSQL plugin and set DATABASE_URL on this service.");
   console.log("DartCounter token encryption: ON");
@@ -3394,24 +5241,80 @@ server.listen(port, host, () => {
   startNotificationLoop();
 });
 
+function dropPushSubscriptions(userId, endpoints) {
+  const gone = (endpoints || []).filter(Boolean);
+  if (!userId || !gone.length) return;
+  enqueueDb(() => {
+    const fresh = readDb();
+    const u = fresh.users.find((x) => Number(x.id) === Number(userId));
+    if (!u || !Array.isArray(u.pushSubscriptions)) return;
+    const drop = new Set(gone);
+    const next = u.pushSubscriptions.filter((sub) => !drop.has(sub.endpoint));
+    if (next.length === u.pushSubscriptions.length) return;
+    u.pushSubscriptions = next;
+    writeDb(fresh);
+  }).catch((err) => console.error("Push subscription cleanup failed:", err));
+}
+
+function statsActionMessages(db, fixture, kind) {
+  const home = (db.users || []).find((item) => Number(item.id) === Number(fixture.homeId));
+  const away = (db.users || []).find((item) => Number(item.id) === Number(fixture.awayId));
+  const league = (db.leagues || []).find((item) => Number(item.id) === Number(fixture.leagueId));
+  const leagueName = league ? leagueTitle(db, league) : "your league";
+  const note =
+    kind === "confirm"
+      ? ""
+      : kind === "resubmit_declined"
+        ? String(fixture.resubmitRequest?.note || "")
+        : String(fixture.statsDisputeNote || "");
+  const targets =
+    kind === "confirm"
+      ? [Number(home?.id) === Number(fixture.resultSubmittedBy) ? away : home].filter(Boolean)
+      : [home, away].filter(Boolean);
+  const deliveries = [];
+  for (const person of targets) {
+    const opponent = Number(person.id) === Number(home?.id) ? away : home;
+    deliveries.push(
+      ...statsActionDeliveries(person, {
+        kind,
+        fixture,
+        leagueName,
+        opponentName: String(opponent?.nickname || opponent?.name || "your opponent"),
+        note,
+      })
+    );
+  }
+  return deliveries;
+}
+
+function dispatchNotifications(messages) {
+  for (const msg of messages || []) {
+    Promise.resolve(deliverNotification(msg))
+      .then((result) => {
+        if (result?.gone?.length) dropPushSubscriptions(msg.userId, result.gone);
+      })
+      .catch((err) => console.error("Notification delivery failed:", err));
+  }
+}
+
 function startNotificationLoop(intervalMs = 60000) {
   const tick = () => {
-    let outbox = [];
-    try {
-      const db = readDb();
-      const result = runDueNotifications(db, new Date());
-      outbox = result.outbox;
-      // Persist the dedupe markers before sending so a crash/restart never
-      // re-sends. This claim is synchronous, so it can't clobber concurrent
-      // request writes.
-      if (result.changed) writeDb(db);
-    } catch (err) {
-      console.error("Notification poll failed:", err);
-      return;
-    }
-    for (const msg of outbox) {
-      Promise.resolve(sendEmail(msg)).catch((err) => console.error("Notification email failed:", err));
-    }
+    enqueueDb(() => {
+      let outbox = [];
+      try {
+        const db = readDb();
+        const awarded = awardDueByeWins(db);
+        const result = runDueNotifications(db, new Date());
+        outbox = result.outbox;
+        // Persist the dedupe markers before sending so a crash/restart never
+        // re-sends. The write waits behind any request that is already saving.
+        if (awarded || result.changed) writeDb(db);
+      } catch (err) {
+        console.error("Notification poll failed:", err);
+        return;
+      }
+      dispatchNotifications(outbox);
+    }).catch((err) => console.error("Notification poll failed:", err));
   };
   tick();
   const timer = setInterval(tick, intervalMs);

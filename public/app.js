@@ -1,5 +1,8 @@
 import { hasNumericExtracted, mergeOcrStats, overlayExtractedStats, pickBestOcrText, shouldInvertLuma } from "./ocrParse.js";
 import { applyAnnouncementFormat, announcementsForHome, formatAnnouncementBody, NEWS_EMOJIS, newsTabShouldGlow } from "./announcementFormat.js";
+import { divisionSpotCards, openSpotLabel, placePlayerOptionLabel, unplacedPlaceChoices } from "./placePlayers.js";
+import { fixtureWeekGroups, fixtureWeekTitle, selectFixtureWeek } from "./fixtureWeeks.js";
+import { nextWheelRotation, wheelPlan, wheelStopRotation, wheelSvg } from "./tournamentWheel.js";
 
 const TOKEN_KEY = "tsh_token";
 const REMEMBER_KEY = "tsh_remember";
@@ -48,6 +51,20 @@ const state = {
   inviteCopied: false,
   structureOpenIds: [],
   structureAddOpen: false,
+  editingDivisionId: null,
+  deskFolds: {},
+  manageLeagueOpenIds: [],
+  noticeLeagueOpenIds: [],
+  noticeFixtureId: null,
+  overrideLeagueId: "",
+  overrideFixtureId: null,
+  wheelForcePlay: null,
+  wheelHold: false,
+  wheelSpinning: null,
+  tournamentDirty: false,
+  tournamentPoll: null,
+  podiumEventId: null,
+  tournamentBubble: 0,
 };
 
 function token() {
@@ -204,6 +221,26 @@ function userLeagueIds(u) {
   if (u?.leagueId) return [Number(u.leagueId)];
   return [];
 }
+function isInjuredIn(u, leagueId) {
+  return Array.isArray(u?.injuredLeagueIds) && u.injuredLeagueIds.map(Number).includes(Number(leagueId));
+}
+function standingRows(rows) {
+  let place = 0;
+  return (rows || []).map((row) => {
+    const injured = Boolean(row.injured);
+    return { ...row, injured, rank: injured ? "*" : String(++place) };
+  });
+}
+function takenSeatNote(seat) {
+  if (!seat) return "";
+  const open = Number(seat.matches) || 0;
+  const played = Number(seat.playedRenamed) || 0;
+  const bits = [];
+  if (open) bits.push(`${open} unplayed match${open === 1 ? "" : "es"}`);
+  if (played) bits.push(`${played} played result${played === 1 ? "" : "s"}, including the wins and losses`);
+  if (!bits.length) return "";
+  return `They took over ${seat.replacedName}'s ${bits.join(" and ")}.`;
+}
 function screenshotUrl(id, slot = 1) {
   return `/api/fixtures/${id}/screenshot?slot=${slot}&token=${encodeURIComponent(token())}`;
 }
@@ -324,9 +361,9 @@ function sideStat(f, side, key) {
   if (key === "180") return nDisp(src[`${side}180`] ?? src[`${side}OneEighties`]);
   return nDisp(src[`${side}${key}`]);
 }
-function matchStatsForm(f, formKind, buttonLabel) {
+function matchStatsFields(f, { disabled = false } = {}) {
   const field = (side, key, label, extra = "") =>
-    `<label class="stat-field"><span>${label}</span><input name="${side}${key}" type="number" min="0" ${extra} value="${sideStat(f, side, key)}"></label>`;
+    `<label class="stat-field"><span>${label}</span><input name="${side}${key}" type="number" min="0" ${extra} ${disabled ? "disabled" : ""} value="${sideStat(f, side, key)}"></label>`;
   const col = (side, name) => `
     <div class="stat-col">
       <h3 class="stat-player">${esc(name)}</h3>
@@ -342,8 +379,11 @@ function matchStatsForm(f, formKind, buttonLabel) {
       ${field(side, "160", "160+")}
       ${field(side, "180", "180s")}
     </div>`;
+  return `<div class="stat-cols">${col("home", f.homeName)}${col("away", f.awayName)}</div>`;
+}
+function matchStatsForm(f, formKind, buttonLabel) {
   return `<form class="stat-entry" data-form="${formKind}" data-id="${f.id}">
-    <div class="stat-cols">${col("home", f.homeName)}${col("away", f.awayName)}</div>
+    ${matchStatsFields(f)}
     <button class="btn-gold w-full mt-4">${buttonLabel}</button>
   </form>`;
 }
@@ -359,10 +399,12 @@ function matchShot(f, slot) {
     }
   </div>`;
 }
-function statsDesk(matches, selectedId, { formKind, buttonLabel, emptyText, actions } = {}) {
+function statsDesk(matches, selectedId, { formKind, buttonLabel, emptyText, actions, hidePicker } = {}) {
   if (!matches.length) return `<p class="mt-3 text-muted">${emptyText || "Nothing waiting."}</p>`;
   const selected = matches.find((f) => f.id === Number(selectedId)) || matches[0];
-  return `<div class="match-picker">
+  const picker = hidePicker
+    ? ""
+    : `<div class="match-picker">
       ${matches
         .map(
           (f) =>
@@ -372,7 +414,8 @@ function statsDesk(matches, selectedId, { formKind, buttonLabel, emptyText, acti
             </button>`
         )
         .join("")}
-    </div>
+    </div>`;
+  return `${picker}
     <div class="stats-desk">
       <div class="stats-shots">
         ${matchShot(selected, 1)}
@@ -382,11 +425,14 @@ function statsDesk(matches, selectedId, { formKind, buttonLabel, emptyText, acti
         <div class="text-xs uppercase tracking-widest text-muted">${esc(selected.leagueName)} · Week ${selected.week}</div>
         <h3 class="mt-1 font-semibold">${esc(selected.homeName)} vs ${esc(selected.awayName)}</h3>
         <p class="mt-1 text-sm text-muted">${
-          hasNumericExtracted(selected.extractedStats)
-            ? "Stats were read from the screenshots and filled in below. Check every number, correct anything that looks wrong, then save. Nothing hits the table until you verify."
+          selected.status === "submitted"
+            ? "Both players confirmed these stats. Check the screenshots, correct anything if needed, then save. Nothing hits the table until you approve."
+            : hasNumericExtracted(selected.extractedStats)
+            ? "Stats were filled in below. Check every number, correct anything that looks wrong, then save. Nothing hits the table until you verify."
             : "Enter stats for each player from this match’s two screenshots. Saving updates the league table (1 point per leg + 2 for the win)."
         }</p>
-        ${hasNumericExtracted(selected.extractedStats) ? `<p class="mt-2 text-xs font-bold tracking-widest gold">EXTRACTED · AWAITING YOUR VERIFY</p>` : ""}
+        ${selected.status === "submitted" ? `<p class="mt-2 text-xs font-bold tracking-widest gold">PLAYER-VERIFIED · AWAITING YOUR APPROVAL</p>` : ""}
+        ${hasNumericExtracted(selected.extractedStats) && selected.status !== "submitted" ? `<p class="mt-2 text-xs font-bold tracking-widest gold">AWAITING YOUR VERIFY</p>` : ""}
         ${
           !hasNumericExtracted(selected.extractedStats) && selected.ocrRawText
             ? `<details class="mt-3"><summary class="text-xs font-bold tracking-widest gold">TEXT READ FROM SCREENSHOTS</summary><pre class="ocr-raw mt-2">${esc(selected.ocrRawText)}</pre></details>`
@@ -512,16 +558,24 @@ async function ocrFixtureStats(fixture, extraSrcs = []) {
   if (!merged.rawText) merged.rawText = joined.slice(0, 4000);
   return merged;
 }
+function isByeFixture(f) {
+  return Boolean(f && (f.bye || f.status === "bye"));
+}
 function fixtureStatus(f) {
+  if (f.byeAwarded && f.status === "played") return `<div class="text-2xl font-extrabold gold">${f.homeLegs} – ${f.awayLegs}</div>`;
+  if (isByeFixture(f)) return `<div class="text-xs font-bold tracking-widest gold">BYE</div>`;
   if (f.status === "played") return `<div class="text-2xl font-extrabold gold">${f.homeLegs} – ${f.awayLegs}</div>`;
-  if (f.status === "submitted" || f.hasBothScreenshots) return `<div class="text-xs font-bold tracking-widest gold">${f.extractedPending ? "STATS TO VERIFY" : "AWAITING ADMIN"}</div>`;
+  if (f.status === "submitted") return `<div class="text-xs font-bold tracking-widest gold">AWAITING ADMIN</div>`;
+  if (f.status === "pending_verify") {
+    return `<div class="text-xs font-bold tracking-widest gold">${needsMyVerify(f) ? "VERIFY STATS" : "WAITING ON OPPONENT"}</div>`;
+  }
   if (f.screenshotCount) return `<div class="text-xs font-bold tracking-widest gold">${f.screenshotCount}/2 SCREENSHOTS</div>`;
-  if (scheduleUnlocked(f)) return `<div class="text-xs font-bold tracking-widest gold">${f.scheduleStatus === "agreed" ? "TIME AGREED" : "READY FOR SCREENSHOTS"}</div>`;
+  if (scheduleUnlocked(f)) return `<div class="text-xs font-bold tracking-widest gold">${f.scheduleStatus === "agreed" ? "TIME AGREED" : "READY FOR RESULT"}</div>`;
   if (f.scheduleStatus === "proposed") return `<div class="text-xs font-bold tracking-widest text-red-500">WAITING ON VISITOR</div>`;
   return `<div class="text-xs font-bold tracking-widest text-red-500">AWAITING HOME TIME</div>`;
 }
 function scheduleUnlocked(f) {
-  return Boolean(f.canUploadScreenshots || f.scheduleAcceptRequired === false || f.scheduleStatus === "agreed" || f.hasBothScreenshots || f.status === "submitted");
+  return Boolean(f.canUploadScreenshots || f.scheduleAcceptRequired === false || f.scheduleStatus === "agreed" || f.hasBothScreenshots || f.status === "submitted" || f.status === "pending_verify");
 }
 function isHomePlayer(f, u = state.user) {
   return Boolean(u && f && Number(f.homeId) === Number(u.id));
@@ -529,20 +583,47 @@ function isHomePlayer(f, u = state.user) {
 function isAwayPlayer(f, u = state.user) {
   return Boolean(u && f && Number(f.awayId) === Number(u.id));
 }
+function needsMyVerify(f, u = state.user) {
+  return Boolean(f && f.status === "pending_verify" && inThisMatch(f, u) && Number(f.resultSubmittedBy) !== Number(u?.id));
+}
+function iSubmittedResult(f, u = state.user) {
+  return Boolean(f && f.status === "pending_verify" && Number(f.resultSubmittedBy) === Number(u?.id));
+}
 function shotDraftFor(id) {
   return state.shotDrafts?.[id] || {};
 }
 function screenshotUploader(f) {
+  if (isByeFixture(f)) {
+    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">BYE</div><div class="mt-1 text-xs text-muted">5–0 is added when the next week is released.</div></div>`;
+  }
   if (f.status === "played") return fixtureStatus(f);
-  if (f.hasBothScreenshots || f.status === "submitted") {
-    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">BOTH SCREENSHOTS IN</div><div class="mt-1 text-xs text-muted">${
-      hasNumericExtracted(f.extractedStats) ? "Stats extracted, awaiting admin verify." : "Waiting on admin to verify each player’s stats."
-    }</div></div>`;
+  if (f.status === "submitted") {
+    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">AWAITING ADMIN</div><div class="mt-1 text-xs text-muted">The other player verified these stats. A division admin will approve them before they count on the table.</div></div>`;
+  }
+  if (needsMyVerify(f)) {
+    return `<div class="text-left space-y-3">
+      <div class="text-xs font-bold tracking-widest gold">VERIFY THESE STATS</div>
+      <p class="text-xs text-muted">${esc(f.resultSubmittedByName || "Your opponent")} submitted both screenshots and the numbers below. Check them against the shots, then verify or send them back.</p>
+      ${matchShot(f, 1)}
+      ${matchShot(f, 2)}
+      ${matchStatsFields(f, { disabled: true })}
+      <form data-form="VERIFYSTATS" data-id="${f.id}"><button class="btn-gold w-full">VERIFY STATS</button></form>
+      <form class="space-y-2" data-form="DISPUTESTATS" data-id="${f.id}">
+        <input name="note" maxlength="400" placeholder="Optional note if the numbers are wrong">
+        <button class="btn-ghost w-full">SEND BACK</button>
+      </form>
+    </div>`;
+  }
+  if (iSubmittedResult(f)) {
+    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">WAITING ON OPPONENT</div><div class="mt-1 text-xs text-muted">Waiting for ${esc(isHomePlayer(f) ? f.awayName : f.homeName) || "the other player"} to verify these stats. After that an admin approves them onto the table.</div></div>`;
+  }
+  if (state.leagueNotice?.active) {
+    return `<div class="text-left sm:text-right"><div class="text-xs font-bold tracking-widest gold">HOLIDAY PAUSE</div><p class="official-notice-inline mt-1 text-xs">${esc(holidayPauseLine())}</p></div>`;
   }
   if (!scheduleUnlocked(f)) {
     return `<div class="text-left sm:text-right space-y-1">
       <div class="text-xs font-bold tracking-widest text-muted">${f.scheduleStatus === "proposed" ? "WAITING FOR VISITOR TO ACCEPT" : "WAITING FOR HOME TO PROPOSE"}</div>
-      <div class="text-xs text-muted">Screenshots unlock after the visiting player accepts the time.</div>
+      <div class="text-xs text-muted">Results unlock after the visiting player accepts the time.</div>
     </div>`;
   }
   const draft = shotDraftFor(f.id);
@@ -552,7 +633,9 @@ function screenshotUploader(f) {
       : `<div class="shot-empty mt-2">No photo chosen yet</div>`;
   const ready = Boolean(draft[1] && draft[2]);
   return `<form class="space-y-3" data-form="UPLOADBOTH" data-id="${f.id}">
-    <p class="text-xs text-muted">Choose both DartCounter screenshots, check the previews, then submit them together.</p>
+    <p class="text-xs text-muted">Upload both DartCounter screenshots and type the match stats. The other player then verifies the numbers. They only hit the league table after an admin approves.</p>
+    ${f.resubmitRequested ? `<p class="text-xs gold">An admin declined the last stats${f.resubmitNote ? `: ${esc(f.resubmitNote)}` : ""}. Submit them again.</p>` : ""}
+    ${f.statsDisputeNote ? `<p class="text-xs gold">Last submission was sent back${f.statsDisputeNote ? `: ${esc(f.statsDisputeNote)}` : "."} Submit again.</p>` : ""}
     <label class="shot-card block">
       <div class="text-[11px] font-bold tracking-widest text-muted">SCREENSHOT 1 OF 2</div>
       <input class="mt-2" type="file" name="screenshot1" accept="image/png,image/jpeg,image/webp" data-draft-slot="1" data-draft-id="${f.id}">
@@ -563,11 +646,22 @@ function screenshotUploader(f) {
       <input class="mt-2" type="file" name="screenshot2" accept="image/png,image/jpeg,image/webp" data-draft-slot="2" data-draft-id="${f.id}">
       ${preview(2)}
     </label>
-    <button class="btn-gold w-full" ${ready ? "" : "disabled"}>${ready ? "SUBMIT SCREENSHOTS" : "CHOOSE BOTH PHOTOS TO SUBMIT"}</button>
+    ${matchStatsFields(f)}
+    <button class="btn-gold w-full" ${ready ? "" : "disabled"}>${ready ? "SUBMIT RESULT" : "CHOOSE BOTH PHOTOS TO SUBMIT"}</button>
   </form>`;
 }
+function holidayPauseLine() {
+  const notice = state.leagueNotice;
+  if (!notice?.active) return "";
+  const line = Array.isArray(notice.paragraphs) ? notice.paragraphs[0] : "";
+  return line || "League matches are paused for the holidays. Play resumes January 4, 2027.";
+}
 function scheduleActions(f) {
-  if (!inThisMatch(f) || f.status === "played" || f.hasBothScreenshots || f.status === "submitted") return "";
+  if (state.leagueNotice?.active) {
+    return `<p class="official-notice-inline mt-3 text-sm">${esc(holidayPauseLine())}</p>`;
+  }
+  if (isByeFixture(f)) return "";
+  if (!inThisMatch(f) || f.status === "played" || f.hasBothScreenshots || f.status === "submitted" || f.status === "pending_verify") return "";
   const home = isHomePlayer(f);
   const away = isAwayPlayer(f);
   const proposed = f.scheduleStatus === "proposed" && f.proposedDate;
@@ -581,7 +675,7 @@ function scheduleActions(f) {
       <button class="btn-gold">${proposed ? "RE-PROPOSE" : "PROPOSE"}</button>
     </form>`;
     if (proposed && !skipAccept) bits += `<div class="mt-1 text-xs text-muted">Waiting for ${esc(f.awayName || "the visiting player")} to accept.</div>`;
-    else if (skipAccept) bits += `<div class="mt-1 text-xs text-muted">Visitor accept is skipped for this match only. Screenshots can be uploaded without it.</div>`;
+    else if (skipAccept) bits += `<div class="mt-1 text-xs text-muted">Visitor accept is skipped for this match only. The result can be submitted without it.</div>`;
   } else if (away && proposed && !skipAccept) {
     bits += `<form class="mt-3" data-form="ACCEPTTIME" data-id="${f.id}"><button class="btn-gold">ACCEPT TIME</button></form>`;
   } else if (away && f.scheduleStatus !== "agreed" && !skipAccept) {
@@ -596,6 +690,181 @@ function fixtureWhen(f) {
   if (when) bits.push(when);
   else if (f.when) bits.push(f.when);
   return bits.join(" · ");
+}
+function fixtureNoticeText(f) {
+  return String(f?.staffNotice || "").replace(/\s+/g, " ").trim();
+}
+function fixtureNoticeBlock(f) {
+  const text = fixtureNoticeText(f);
+  if (!text) return "";
+  const who = String(f.staffNoticeByName || "").trim();
+  return `<div class="fixture-notice" role="note">
+      <div class="text-xs font-bold tracking-widest gold">FIXTURE NOTICE${who ? ` · ${esc(who)}` : ""}</div>
+      <p class="mt-1 text-sm leading-relaxed">${esc(text)}</p>
+    </div>`;
+}
+function fixtureNoticeAlerts(fixtures, skipId) {
+  const items = (fixtures || []).filter((f) => fixtureNoticeText(f) && Number(f.id) !== Number(skipId));
+  if (!items.length) return "";
+  return panel(
+    `<div class="fixture-notice-list">${items
+      .map(
+        (f) => `<a class="fixture-notice-link" href="/my-matches?fixture=${f.id}">
+          <span class="text-xs font-bold tracking-widest gold">FIXTURE NOTICE</span>
+          <span class="mt-1 block text-sm font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)} · ${esc(fixtureWhen(f))}</span>
+          <span class="mt-1 block text-sm leading-relaxed">${esc(fixtureNoticeText(f))}</span>
+        </a>`
+      )
+      .join("")}</div>`,
+    "mt-6"
+  );
+}
+function playerChatNotices() {
+  return (state.chatUnread || []).filter((item) => item.notify !== false);
+}
+function chatUnreadTotal() {
+  return playerChatNotices().reduce((sum, item) => sum + Number(item.count || 0), 0);
+}
+function consumeShownChats(chats) {
+  const shown = new Set((chats || []).map((chat) => Number(chat.fixtureId)));
+  state.chatUnread = (state.chatUnread || []).filter((item) => !shown.has(Number(item.fixtureId)));
+}
+function myAdminLeagueIds() {
+  const ids = Array.isArray(state.user?.adminLeagueIds) ? state.user.adminLeagueIds.map(Number) : [];
+  if (state.user?.adminLeagueId) ids.push(Number(state.user.adminLeagueId));
+  return [...new Set(ids.filter(Boolean))];
+}
+function canOpenFixtureChat(f) {
+  if (!state.user || !f || isByeFixture(f) || f.status === "played") return false;
+  const staffOpen = f.status === "scheduled" || f.status === "pending_verify" || f.status === "submitted";
+  if (isOwner(state.user) || isHeadAdmin(state.user)) return staffOpen;
+  if (hasRole(state.user, "admin") && myAdminLeagueIds().includes(Number(f.leagueId))) return staffOpen;
+  if (!inThisMatch(f) || f.released === false) return false;
+  return f.status === "scheduled" || f.status === "pending_verify";
+}
+function chatUnreadFor(f) {
+  return (state.chatUnread || []).find((item) => Number(item.fixtureId) === Number(f?.id));
+}
+function fixtureChatIcon(f) {
+  if (!canOpenFixtureChat(f)) return "";
+  const unread = chatUnreadFor(f);
+  const count = Number(unread?.count || 0);
+  const label = count ? `Open arrange chat, ${count} new message${count === 1 ? "" : "s"}` : "Open arrange chat";
+  return `<button type="button" class="chat-icon-btn" data-act="open-chat" data-id="${f.id}" aria-label="${esc(label)}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16.5H9l-4.2 3v-3H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5Z"/></svg>
+      ${count ? `<span class="chat-icon-badge">${count > 9 ? "9+" : count}</span>` : ""}
+    </button>`;
+}
+function statsAlertBanner() {
+  const items = state.statsAlerts || [];
+  if (!items.length) return "";
+  return panel(
+    `<div class="fixture-notice-list">${items
+      .map((item) => {
+        const title = item.kind === "confirm" ? "CONFIRM STATS" : "RESUBMIT STATS";
+        const note = item.note ? ` ${item.note}` : "";
+        const body =
+          item.kind === "confirm"
+            ? `${item.opponentName} submitted the stats for Week ${item.week}${item.leagueName ? ` · ${item.leagueName}` : ""}. Open the match and confirm them, or send them back if they are wrong.`
+            : item.source === "declined"
+              ? `The stats for Week ${item.week} vs ${item.opponentName} were declined because they were incorrect. Submit the screenshots and stats again.${note}`
+              : `The stats for Week ${item.week} vs ${item.opponentName} were sent back because they were incorrect. Submit the screenshots and stats again.${note}`;
+        return `<a class="fixture-notice-link" href="/my-matches?fixture=${item.fixtureId}">
+          <span class="text-xs font-bold tracking-widest gold">${title}</span>
+          <span class="mt-1 block text-sm leading-relaxed">${esc(body)}</span>
+        </a>`;
+      })
+      .join("")}</div>`,
+    "mt-6"
+  );
+}
+function chatNoticeBanner() {
+  const items = playerChatNotices();
+  if (!items.length) return "";
+  return panel(
+    `<div class="chat-notice">${items
+      .map(
+        (item) =>
+          `<button type="button" class="chat-notice-btn" data-act="open-chat" data-id="${item.fixtureId}"><span class="text-xs font-bold tracking-widest gold">NEW MESSAGE</span><span class="mt-1 block text-sm">${esc(item.fromName)} messaged you about Week ${esc(item.week)}${item.leagueName ? ` · ${esc(item.leagueName)}` : ""}. Open the chat to arrange the match.</span></button>`
+      )
+      .join("")}</div>`,
+    "mt-6"
+  );
+}
+function matchChatBox(chat) {
+  if (!chat) return "";
+  const draft = state.chatDrafts?.[chat.fixtureId] || "";
+  const mine = inThisMatch(chat);
+  const opponent = mine ? (isHomePlayer(chat) ? chat.awayName : chat.homeName) : "";
+  const log = chat.messages?.length
+    ? `<div class="match-chat-log" aria-live="polite">${chat.messages
+        .map(
+          (m) => `<div class="match-chat-msg ${m.mine ? "mine" : "theirs"}${m.unread ? " unread" : ""}">
+            <div class="match-chat-meta">${esc(m.name)}${m.unread ? ` <span class="match-chat-new">New</span>` : ""} · ${esc(fmtInstant(m.createdAt) || "")}</div>
+            <div class="match-chat-body">${esc(m.body)}</div>
+          </div>`
+        )
+        .join("")}</div>`
+    : `<p class="match-chat-empty">${chat.canPost ? "No messages yet. Suggest a day and time." : "No messages yet."}</p>`;
+  const locked = chat.locked
+    ? `<p class="mt-1 text-xs text-muted">This chat is locked while the result waits for admin approval. It is removed when the result is published.</p>`
+    : `<p class="mt-1 text-xs text-muted">The two players and that division's admin can post while the match is still pending. ${mine ? "Your opponent is notified when you send a message." : "Both players are notified when a division admin sends a message."} Admins are not notified. They see an unread mark on the fixture until they open the chat. Owners and head admins can read every chat.</p>`;
+  const form = chat.canPost
+    ? `<form class="mt-2 space-y-2" data-form="MATCHCHAT" data-id="${chat.fixtureId}">
+        <textarea name="body" maxlength="500" rows="2" required placeholder="Suggest a day and time">${esc(draft)}</textarea>
+        <button class="btn-gold">SEND</button>
+      </form>
+      <p class="mt-1 text-xs text-muted">Sending notifies ${mine ? esc(opponent || "your opponent") : "both players"} on My Matches, and by email if they have match emails on.</p>`
+    : "";
+  return `<div class="match-chat" data-match-chat="${chat.fixtureId}">
+      <div class="text-xs font-bold tracking-widest gold">${chat.locked ? "CHAT LOCKED" : "ARRANGE THIS MATCH"}</div>
+      ${locked}
+      ${log}
+      ${form}
+    </div>`;
+}
+function chatPopup() {
+  if (!state.chatOpen) return "";
+  const chat = state.chatPopup;
+  const title = chat ? `${chat.homeName} vs ${chat.awayName}` : "Arrange chat";
+  const body = state.chatPopupError
+    ? `<p class="mt-3 text-sm text-red-400">${esc(state.chatPopupError)}</p>`
+    : chat
+      ? matchChatBox(chat)
+      : `<p class="mt-3 text-sm text-muted">Opening chat…</p>`;
+  return `<div class="chat-modal">
+      <button type="button" class="chat-modal-backdrop" data-act="close-chat" aria-label="Close chat"></button>
+      <div class="chat-modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        <div class="chat-modal-head">
+          <div class="min-w-0">
+            <div class="text-xs font-bold tracking-widest gold">FIXTURE CHAT</div>
+            <div class="mt-1 font-semibold">${esc(title)}</div>
+          </div>
+          <button type="button" class="btn-ghost" data-act="close-chat" aria-label="Close chat">✕</button>
+        </div>
+        ${state.chatNotice ? `<p class="mt-3 text-sm gold">${esc(state.chatNotice)}</p>` : ""}
+        ${body}
+      </div>
+    </div>`;
+}
+async function openFixtureChat(id) {
+  const fixtureId = Number(id);
+  if (!fixtureId) return;
+  state.chatOpen = fixtureId;
+  state.chatPopup = null;
+  state.chatPopupError = "";
+  state.chatNotice = "";
+  render();
+  try {
+    const data = await api(`/api/fixtures/${fixtureId}/chat`);
+    if (Number(state.chatOpen) !== fixtureId) return;
+    state.chatPopup = data.chat;
+    consumeShownChats([data.chat]);
+  } catch (err) {
+    if (Number(state.chatOpen) !== fixtureId) return;
+    state.chatPopupError = err.message || "Could not open that chat";
+  }
+  render();
 }
 function weeklyReleaseNote(payload, { empty = false, emptyFallback = "No fixtures yet." } = {}) {
   if (!payload?.nextFixtureReleaseAt) {
@@ -688,12 +957,12 @@ async function api(path, options = {}) {
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
 }
-function go(path) {
+function go(path, notice = "") {
   history.pushState({}, "", path);
   state.path = String(path).split("#")[0] || "/";
   state.menu = false;
   state.error = "";
-  state.notice = "";
+  state.notice = notice || "";
   render();
 }
 async function loadNavTree(force = false) {
@@ -769,14 +1038,27 @@ document.addEventListener(
       else forgetStructureOpen(el.getAttribute("data-structure-id"));
     }
     if (el.classList.contains("structure-add-region")) state.structureAddOpen = el.open;
+    if (el.hasAttribute("data-desk-fold")) {
+      state.deskFolds = { ...(state.deskFolds || {}), [el.getAttribute("data-desk-fold")]: el.open };
+    }
+    if (el.hasAttribute("data-manage-league-id")) {
+      const id = Number(el.getAttribute("data-manage-league-id"));
+      const cur = Array.isArray(state.manageLeagueOpenIds) ? state.manageLeagueOpenIds.map(Number) : [];
+      state.manageLeagueOpenIds = el.open ? [...new Set([...cur, id])] : cur.filter((x) => x !== id);
+    }
+    if (el.hasAttribute("data-notice-league-id")) {
+      const id = Number(el.getAttribute("data-notice-league-id"));
+      const cur = Array.isArray(state.noticeLeagueOpenIds) ? state.noticeLeagueOpenIds.map(Number) : [];
+      state.noticeLeagueOpenIds = el.open ? [...new Set([...cur, id])] : cur.filter((x) => x !== id);
+    }
   },
   true
 );
 const CRESTS = {
-  main: "/images/tsh-main-crest.png?v=58",
-  europe: "/images/tsh-europe-crest.png?v=58",
-  americas: "/images/tsh-america-crest.png?v=58",
-  world: "/images/tsh-world-crest.png?v=58",
+  main: "/images/tsh-main-crest.png?v=101",
+  europe: "/images/tsh-europe-crest.png?v=101",
+  americas: "/images/tsh-america-crest.png?v=101",
+  world: "/images/tsh-world-crest.png?v=101",
 };
 function crest(size = 64, which = "main", extraClass = "") {
   const src = CRESTS[which] || CRESTS.main;
@@ -863,10 +1145,23 @@ function navRegionalsBlock() {
     ${regions}
   </details>`;
 }
+function headerChatLink() {
+  if (!state.user) return "";
+  const count = chatUnreadTotal();
+  const label = count
+    ? `Arrange chat, ${count} new message${count === 1 ? "" : "s"}`
+    : "Arrange chat";
+  return `<a href="/my-matches" class="chat-icon-btn header-chat" aria-label="${esc(label)}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16.5H9l-4.2 3v-3H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5Z"/></svg>
+      ${count ? `<span class="chat-icon-badge">${count > 9 ? "9+" : count}</span>` : ""}
+    </a>`;
+}
 function layout(inner, { arena = false, home = false } = {}) {
   const links = [
     ["/", "Home"],
     ["/regionals", "Regionals"],
+    ["/players", "Players"],
+    ["/tournaments", "Tournaments"],
     ["/announcements", "News"],
     ["/rules", "Rules"],
     ["/about", "About Us"],
@@ -888,9 +1183,24 @@ function layout(inner, { arena = false, home = false } = {}) {
             .map(([href, label]) => {
               if (href === "/regionals") return navRegionalsBlock();
               const glow = href === "/announcements" && state.newsGlow;
+              const bubble = href === "/tournaments" ? Number(state.tournamentBubble) || 0 : 0;
               const tone = glow ? "nav-news-glow" : navActive(href) ? "gold" : "text-white/80 hover:text-primary";
-              const extra = glow ? ` aria-label="${esc(label)} — new announcement"` : "";
-              return `<a href="${href}" class="block px-5 py-3 text-sm font-semibold tracking-widest uppercase ${tone}"${extra}>${label}</a>`;
+              const unread = href === "/my-matches" ? chatUnreadTotal() : 0;
+              const statsDue = href === "/my-matches" ? (state.statsAlerts || []).length : 0;
+              const badge = unread + statsDue || bubble;
+              const text = badge ? `${label} <span class="nav-unread">${badge > 9 ? "9+" : badge}</span>` : label;
+              const attention = [
+                statsDue ? `${statsDue} stats alert${statsDue === 1 ? "" : "s"}` : "",
+                unread ? `${unread} new arrange message${unread === 1 ? "" : "s"}` : "",
+              ].filter(Boolean);
+              const extra = attention.length
+                ? ` aria-label="${esc(label)} — ${esc(attention.join(", "))}"`
+                : bubble
+                  ? ` aria-label="${esc(label)} — ${bubble} new tournament${bubble === 1 ? "" : "s"}"`
+                  : glow
+                    ? ` aria-label="${esc(label)} — new announcement"`
+                    : "";
+              return `<a href="${href}" class="block px-5 py-3 text-sm font-semibold tracking-widest uppercase ${tone}"${extra}>${text}</a>`;
             })
             .join("")}
           ${communityNavLinks()}
@@ -909,6 +1219,7 @@ function layout(inner, { arena = false, home = false } = {}) {
           <button class="h-10 w-10 shrink-0 rounded border border-white/15 hover:border-primary" data-act="open-menu" aria-label="Open menu">☰</button>
           <a href="/" class="flex min-w-0 items-center justify-center">${crest(56, "main", "header-crest")}</a>
           <div class="header-auth">
+            ${headerChatLink()}
             ${
               state.user
                 ? `<a href="/dashboard" class="inline-flex items-center gap-2 btn-gold py-1 pl-1 pr-3">${avatarImg(state.user, 28)}<span class="header-user-name">${esc((state.user.nickname || state.user.name).split(" ")[0].toUpperCase())}</span></a>`
@@ -917,7 +1228,9 @@ function layout(inner, { arena = false, home = false } = {}) {
           </div>
         </div>
       </nav>
+      ${officialNoticeBanner()}
       <div class="${arena ? "arena-bg min-h-[calc(100vh-3.5rem)]" : ""}">${inner}</div>
+      ${chatPopup()}
     </div>`;
 }
 function esc(s) {
@@ -1017,6 +1330,22 @@ function applyNewsToolbar(textarea, kind, extra) {
   textarea.setSelectionRange(next.start, next.end);
   refreshNewsPreview(textarea.closest("form"));
 }
+function officialNoticeBanner() {
+  const notice = state.leagueNotice;
+  const paragraphs = Array.isArray(notice?.paragraphs) ? notice.paragraphs.filter((line) => String(line || "").trim()) : [];
+  if (!notice?.title || !paragraphs.length) return "";
+  const body = paragraphs
+    .map((line, index) => {
+      const tone = index === paragraphs.length - 1 ? "official-notice-signoff" : index === 0 ? "official-notice-ruling" : "official-notice-wish";
+      return `<p class="${tone}">${esc(line)}</p>`;
+    })
+    .join("");
+  return `<aside class="official-notice" role="note" aria-label="${esc(notice.kicker || "Official notice")}">
+      <p class="official-notice-kicker"><span aria-hidden="true">✦ </span>${esc(notice.kicker || "Official notice")}<span aria-hidden="true"> ✦</span></p>
+      <h2 class="official-notice-title">${esc(notice.title)}</h2>
+      ${body}
+    </aside>`;
+}
 function newsCard(item, { canDelete = false, compact = false } = {}) {
   const fresh = newsTabShouldGlow([item]);
   const deleteBtn = canDelete
@@ -1031,6 +1360,23 @@ function newsCard(item, { canDelete = false, compact = false } = {}) {
   );
 }
 
+async function loadTournamentBubble() {
+  try {
+    const d = await api("/api/tournaments");
+    state.tournamentBubble = Number(d.bubble) || 0;
+  } catch {
+    state.tournamentBubble = Number(state.tournamentBubble) || 0;
+  }
+}
+
+async function loadLeagueNotice() {
+  try {
+    const d = await api("/api/content");
+    state.leagueNotice = d.notice?.title ? d.notice : null;
+  } catch {
+    state.leagueNotice = state.leagueNotice || null;
+  }
+}
 async function loadNewsMeta() {
   try {
     const d = await api("/api/announcements");
@@ -1044,12 +1390,258 @@ async function loadNewsMeta() {
   }
 }
 
+function formatHomeAverage(value) {
+  const n = Number(value) || 0;
+  if (!n) return "0";
+  return String(Math.round(n * 100) / 100);
+}
+function homeStatCard(value, label, name) {
+  const who = String(name || "").trim();
+  const chars = Math.max(who.length, 1);
+  const nameHtml = who
+    ? `<div class="home-stat-name" style="--name-chars:${chars}">${esc(who)}</div>`
+    : "";
+  return `<div class="home-stat glass rounded-xl px-3 py-6 sm:px-4 sm:py-8"><div class="home-stat-value text-3xl font-extrabold gold sm:text-4xl">${esc(value)}</div><div class="mt-2 text-xs font-semibold uppercase tracking-widest text-muted">${esc(label)}</div>${nameHtml}</div>`;
+}
+function podiumWhen(event) {
+  if (event?.finishedAt) return `Finished ${fmtInstant(event.finishedAt)} ${tzAbbr(event.finishedAt, BROWSER_TZ)}`.trim();
+  const start = event?.startsAt ? `${fmtInstant(event.startsAt)} ${tzAbbr(event.startsAt, BROWSER_TZ)}`.trim() : "";
+  if (event?.status === "complete") return start ? `Scheduled ${start}` : "Finished";
+  return start ? `In progress · ${start}` : "In progress";
+}
+function podiumPlaceWord(place) {
+  if (place === 1) return "1st";
+  if (place === 2) return "2nd";
+  return "3rd";
+}
+function podiumPeople(players, size) {
+  if (!players?.length) {
+    const font = Math.max(12, Math.round(size * 0.4));
+    return `<div class="podium-people"><div class="podium-avatars"><span class="avatar avatar-fallback" style="width:${size}px;height:${size}px;font-size:${font}px" aria-hidden="true">?</span></div><div class="podium-names"><p class="podium-name">TBD</p></div></div>`;
+  }
+  const list = players;
+  const avatars = list
+    .map((player) => {
+      const img = avatarImg({ id: player.userId, name: player.name, nickname: "", hasAvatar: player.hasAvatar, avatarUrl: player.avatarUrl }, size);
+      return player.userId ? `<a class="podium-avatar-link" href="/player/${player.userId}">${img}</a>` : img;
+    })
+    .join("");
+  const names = list
+    .map((player) => {
+      const name = player.userId ? `<a href="/player/${player.userId}">${esc(player.name)}</a>` : esc(player.name);
+      const nick = player.nickname ? `<span class="podium-nick">${esc(player.nickname)}</span>` : "";
+      return `<p class="podium-name">${name}${nick}</p>`;
+    })
+    .join("");
+  return `<div class="podium-people"><div class="podium-avatars">${avatars}</div><div class="podium-names">${names}</div></div>`;
+}
+function podiumSlot(place, data) {
+  const players = data?.players || [];
+  const who = players.length ? players.map((player) => player.name).join(" and ") : "TBD";
+  const size = place === 1 ? 92 : 64;
+  const note = data?.note ? `<p class="podium-note">${esc(data.note)}</p>` : "";
+  return `<article class="podium-slot podium-place-${place}" role="listitem" aria-label="${esc(podiumPlaceWord(place))} place, ${esc(who)}">
+    ${podiumPeople(players, size)}
+    ${note}
+    <div class="podium-block" aria-hidden="true"><span>${podiumPlaceWord(place)}</span></div>
+  </article>`;
+}
+function podiumBoard(board) {
+  const byPlace = new Map((board?.places || []).map((place) => [place.place, place]));
+  const slots = [2, 1, 3].map((place) => podiumSlot(place, byPlace.get(place))).join("");
+  const pool = board?.poolName ? `<h3 class="podium-pool">${esc(board.poolName)}</h3>` : "";
+  return `<div class="podium-board">${pool}<div class="podium" role="list">${slots}</div></div>`;
+}
+function podiumSwitch(events, activeId) {
+  if (!events || events.length < 2) return "";
+  const buttons = events
+    .map((event) => {
+      const on = Number(event.id) === Number(activeId);
+      return `<button type="button" class="podium-switch-btn${on ? " is-on" : ""}" role="tab" aria-selected="${on ? "true" : "false"}" data-act="podium-pick" data-id="${Number(event.id)}">${esc(event.title)}</button>`;
+    })
+    .join("");
+  return `<div class="podium-switch" role="tablist" aria-label="Recent tournaments">${buttons}</div>`;
+}
+let podiumConfettiStop = null;
+function stopPodiumConfetti() {
+  if (typeof podiumConfettiStop === "function") podiumConfettiStop();
+  podiumConfettiStop = null;
+}
+function mountPodiumConfetti() {
+  stopPodiumConfetti();
+  const canvas = document.querySelector("[data-podium-confetti]");
+  if (!canvas) return;
+  const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  if (motion?.matches) return;
+  const ctx = canvas.getContext("2d");
+  const host = canvas.parentElement;
+  if (!ctx || !host) return;
+  const colors = ["#e8b425", "#f6d56a", "#fff6cc", "#d08a4c", "#f3f6fb", "#ffffff", "#c9a227"];
+  const bits = [];
+  const sparks = [];
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  let raf = 0;
+  let alive = true;
+  let tickCount = 0;
+  const fit = () => {
+    const rect = host.getBoundingClientRect();
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nextW = Math.max(1, rect.width);
+    const nextH = Math.max(1, rect.height);
+    if (canvas.width && nextW === width && nextH === height && nextDpr === dpr) return;
+    width = nextW;
+    height = nextH;
+    dpr = nextDpr;
+    canvas.width = Math.max(1, Math.floor(width * dpr));
+    canvas.height = Math.max(1, Math.floor(height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  const makeBit = (anywhere) => ({
+    x: Math.random() * width,
+    y: anywhere ? Math.random() * height : -10 - Math.random() * 36,
+    w: 6 + Math.random() * 8,
+    h: 3 + Math.random() * 5,
+    vy: 0.55 + Math.random() * 1.35,
+    vx: -0.55 + Math.random() * 1.1,
+    rot: Math.random() * Math.PI,
+    vr: -0.08 + Math.random() * 0.16,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    round: Math.random() < 0.35,
+  });
+  const burst = (x, y) => {
+    const count = 18 + Math.floor(Math.random() * 8);
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.3;
+      const speed = 1.15 + Math.random() * 2.3;
+      sparks.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 0.35,
+        life: 1,
+        decay: 0.015 + Math.random() * 0.016,
+        size: 2 + Math.random() * 2.5,
+        color: colors[i % colors.length],
+      });
+    }
+  };
+  const onMotion = () => {
+    if (motion?.matches) stopPodiumConfetti();
+  };
+  motion?.addEventListener?.("change", onMotion);
+  const tick = () => {
+    if (!alive) return;
+    fit();
+    const target = Math.max(26, Math.min(60, Math.round(width / 18)));
+    while (bits.length < target) bits.push(makeBit(bits.length < target * 0.7));
+    ctx.clearRect(0, 0, width, height);
+    for (const bit of bits) {
+      bit.x += bit.vx + Math.sin(bit.y * 0.04) * 0.25;
+      bit.y += bit.vy;
+      bit.rot += bit.vr;
+      if (bit.y > height + 12) {
+        bit.y = -14;
+        bit.x = Math.random() * width;
+      }
+      if (bit.x < -18) bit.x = width + 6;
+      if (bit.x > width + 18) bit.x = -6;
+      ctx.save();
+      ctx.translate(bit.x, bit.y);
+      ctx.rotate(bit.rot);
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = bit.color;
+      if (bit.round) {
+        ctx.beginPath();
+        ctx.arc(0, 0, bit.w * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(-bit.w / 2, -bit.h / 2, bit.w, bit.h);
+      }
+      ctx.restore();
+    }
+    tickCount += 1;
+    if (tickCount % 75 === 16) burst(width * (0.08 + Math.random() * 0.22), height * (0.06 + Math.random() * 0.22));
+    if (tickCount % 75 === 52) burst(width * (0.7 + Math.random() * 0.22), height * (0.05 + Math.random() * 0.24));
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const spark = sparks[i];
+      spark.x += spark.vx;
+      spark.y += spark.vy;
+      spark.vy += 0.028;
+      spark.life -= spark.decay;
+      if (spark.life <= 0) {
+        sparks.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = Math.max(0, spark.life);
+      ctx.fillStyle = spark.color;
+      ctx.fillRect(spark.x, spark.y, spark.size, spark.size);
+    }
+    ctx.globalAlpha = 1;
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  podiumConfettiStop = () => {
+    alive = false;
+    if (raf) cancelAnimationFrame(raf);
+    motion?.removeEventListener?.("change", onMotion);
+  };
+}
+function podiumCongratsBanner() {
+  return `<div class="podium-scroll">
+      <img class="podium-scroll-art" src="/images/congratulations-banner.png" alt="Congratulations" width="1517" height="685" />
+    </div>`;
+}
+function homePodium(payload) {
+  const events = Array.isArray(payload?.events) ? payload.events : [];
+  if (!events.length) return "";
+  const selected = events.find((event) => Number(event.id) === Number(state.podiumEventId)) || events[0];
+  const celebrate = selected.status === "complete" || Boolean(selected.finishedAt);
+  const fx = celebrate
+    ? `<div class="podium-fx" aria-hidden="true"><canvas class="podium-confetti" data-podium-confetti></canvas></div>`
+    : "";
+  return `<section class="home-podium px-2 py-12 sm:px-6 sm:py-16" id="tournament-winners">
+    <div class="mx-auto max-w-5xl text-center">
+      <div class="podium-hero">
+        ${fx}
+        ${podiumCongratsBanner()}
+      </div>
+      <h2 class="podium-title">${esc(selected.title || "Tournament")}</h2>
+      <p class="podium-when">${esc(podiumWhen(selected))}</p>
+      <p class="mt-2 text-sm text-muted">Winners stay on this page for 48 hours.</p>
+      ${podiumSwitch(events, selected.id)}
+      ${(selected.boards || []).map(podiumBoard).join("")}
+      <p class="mt-6"><a class="text-sm font-bold gold" href="/tournaments/${Number(selected.id)}">View bracket</a></p>
+    </div>
+  </section>`;
+}
+function homeHighlights(highlights) {
+  if (!highlights?.paragraphs?.length) return "";
+  const body = highlights.paragraphs
+    .map(
+      (parts) =>
+        `<p>${parts
+          .map((part) => (part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text)))
+          .join("")}</p>`
+    )
+    .join("");
+  return `<section class="bg-background px-4 pt-10 sm:px-6">
+    <div class="mx-auto max-w-3xl">
+      ${panel(
+        `<div class="text-xs font-bold tracking-widest gold">${esc(highlights.title || "Around the league")}</div>
+        <div class="mt-3 space-y-3 text-sm leading-relaxed">${body}</div>`
+      )}
+    </div>
+  </section>`;
+}
 async function pageHome() {
-  const [stats, content, regionals, tickerData] = await Promise.all([
+  const [stats, content, regionals, tickerData, podiumData] = await Promise.all([
     api("/api/stats"),
     api("/api/content"),
     api("/api/regionals"),
     api("/api/ticker").catch(() => ({ items: [] })),
+    api("/api/podium").catch(() => ({ events: [] })),
   ]);
   let ticker = Array.isArray(tickerData.items) ? tickerData.items : [];
   if (!ticker.length) ticker = [{ div: "PDC", text: "Upcoming live darts dates will appear here", live: false }];
@@ -1086,6 +1678,8 @@ async function pageHome() {
         </div>
       </div>
     </section>
+    ${homePodium(podiumData)}
+    ${homeHighlights(stats.highlights)}
     ${homeNewsSection}
     <section class="bg-background px-4 py-12 sm:px-6 sm:py-20">
       <div class="mx-auto max-w-5xl text-center">
@@ -1093,14 +1687,10 @@ async function pageHome() {
         <p class="mt-3 text-muted">Live numbers from the current season.</p>
         <p class="mt-2 text-xs gold">● Live data</p>
         <div class="mt-10 grid grid-cols-2 gap-4 md:grid-cols-4">
-          ${[
-            [stats.activePlayers, "Active Players"],
-            [stats.divisions, "Divisions"],
-            [stats.total180s, "Total 180s"],
-            [stats.topCheckout, "Top Checkout"],
-          ]
-            .map(([v, l]) => `<div class="glass rounded-xl px-3 py-6 sm:px-4 sm:py-8"><div class="text-3xl font-extrabold gold sm:text-4xl">${v}</div><div class="mt-2 text-xs font-semibold uppercase tracking-widest text-muted">${l}</div></div>`)
-            .join("")}
+          ${homeStatCard(stats.activePlayers, "Active Players")}
+          ${homeStatCard(stats.divisions, "Divisions")}
+          ${homeStatCard(formatHomeAverage(stats.highestAverage), "Highest Average", stats.highestAverageName)}
+          ${homeStatCard(stats.topCheckout || 0, "Highest Check Out", stats.highestCheckoutName)}
         </div>
       </div>
     </section>
@@ -1150,7 +1740,7 @@ async function pageHome() {
         <div>
           <h3 class="text-lg font-bold">Join the league</h3>
           <p class="mt-3 text-sm text-muted">Free to enter. Create an account and we will place you by your DartCounter average.</p>
-          <div class="mt-4 flex flex-wrap gap-3"><a href="/sign-in" class="btn-ghost">SIGN IN</a><a href="/sign-up" class="btn-gold">SIGN UP</a><a href="/rules" class="btn-ghost">Rules</a></div>
+          <div class="mt-4 flex flex-wrap gap-3"><a href="/sign-in" class="btn-ghost">SIGN IN</a><a href="/sign-up" class="btn-gold">SIGN UP</a><a href="/tournaments" class="btn-ghost">Tournaments</a><a href="/rules" class="btn-ghost">Rules</a></div>
         </div>
       </div>
       <p class="mx-auto mt-10 max-w-5xl text-xs text-muted">© 2026 The Social Hub Darts League. All rights reserved.</p>
@@ -1286,6 +1876,15 @@ async function pageLeague(slug, id) {
           : `<div class="text-xs font-bold tracking-widest gold">THE ADMIN</div><p class="mt-1 text-sm text-muted">No division admin assigned yet. Players can still reach league staff from About Us.</p>`,
         "mt-4"
       )}
+      ${
+        d.review?.paragraphs?.length
+          ? panel(
+              `<div class="text-xs font-bold tracking-widest gold">${esc(d.review.title || "What's happening")}</div>
+              <div class="mt-3 space-y-3 text-sm leading-relaxed">${d.review.paragraphs.map((paragraph) => `<p>${esc(paragraph)}</p>`).join("")}</div>`,
+              "mt-4"
+            )
+          : ""
+      }
       <div class="mt-4 flex gap-2">
         <a href="/regionals/${slug}/leagues/${id}" class="${tab === "table" ? "btn-gold" : "btn-ghost"}">TABLE</a>
         <a href="/regionals/${slug}/leagues/${id}?tab=fixtures" class="${tab === "fixtures" ? "btn-gold" : "btn-ghost"}">FIXTURES</a>
@@ -1296,62 +1895,144 @@ async function pageLeague(slug, id) {
         tab === "fixtures"
           ? `<div class="mt-4 space-y-4">${
               d.fixtures.length
-                ? `${weeklyReleaseNote(d)}${d.fixtures
-                    .slice()
-                    .sort((a, b) => Number(a.week || 0) - Number(b.week || 0) || String(a.date || "").localeCompare(String(b.date || "")))
-                    .map((f) => {
-                      const mine = inThisMatch(f);
-                      const proposed = f.scheduleStatus === "proposed" && f.proposedDate;
-                      const proposalLine = proposed
-                        ? `<div class="mt-1 text-xs gold">${esc(f.proposedByName || "Home player")} proposed ${esc(scheduleWhen(f))}${
-                            isAwayPlayer(f) ? " · waiting on you to accept" : isHomePlayer(f) ? " · waiting on the visitor" : ""
-                          }</div>`
-                        : scheduleUnlocked(f)
-                          ? `<div class="mt-1 text-xs gold">${f.scheduleStatus === "agreed" ? `Agreed: ${esc(scheduleWhen(f))}` : "Week 1 — screenshots can be submitted without accepting a time."}</div>`
-                          : "";
-                      const actions =
-                        mine && f.status !== "played"
-                          ? `<div class="mt-3 flex flex-wrap items-end gap-2">
-                              ${scheduleActions(f)}
-                              ${
-                                scheduleUnlocked(f) && !f.hasBothScreenshots && f.status !== "submitted"
-                                  ? `<a href="/my-matches?fixture=${f.id}" class="btn-gold">SUBMIT SCREENSHOTS</a>`
-                                  : ""
-                              }
-                            </div>`
-                          : !state.user && f.status !== "played"
-                            ? `<div class="mt-3"><a href="/sign-in" class="text-xs font-bold tracking-widest gold">SIGN IN TO PROPOSE A TIME OR SUBMIT SCREENSHOTS</a></div>`
-                            : "";
-                      return panel(
-                        `<div id="fixture-${f.id}" class="split-row">
-                          <div class="min-w-0">
-                            <div class="text-xs uppercase tracking-widest text-muted">${esc(fixtureWhen(f))}</div>
-                            <div class="mt-1 font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)}</div>
-                            ${proposalLine}
-                            ${actions}
-                          </div>
-                          <div class="shrink-0">${fixtureStatus(f)}</div>
-                        </div>`
-                      );
-                    })
-                    .join("")}`
+                ? `${weeklyReleaseNote(d)}${fixturesWeekBoard(slug, id, d.fixtures)}`
                 : weeklyReleaseNote(d, {
                     empty: true,
                     emptyFallback: "No fixtures yet. Division admins can generate a season from the Admin desk.",
                   })
             }</div>`
-          : `<div class="glass table-wrap mt-4 rounded-xl"><table><thead><tr>${["#", "Player", "P", "W", "L", "LF", "LA", "+/-", "Pts", "Avg", "180s"].map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${d.standings
+          : `<div class="glass table-wrap mt-4 rounded-xl"><table><thead><tr>${["#", "Player", "P", "W", "L", "LF", "LA", "+/-", "Pts", "Avg", "180s"].map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${standingRows(d.standings)
               .map(
-                (row, i) =>
-                  `<tr><td class="gold">${i + 1}</td><td><a href="/player/${row.playerId}" class="inline-flex items-center gap-2">${avatarImg({ id: row.playerId, name: row.name, nickname: row.nickname, hasAvatar: row.hasAvatar, avatarUrl: row.hasAvatar ? `/api/users/${row.playerId}/avatar` : "" }, 28)}${esc(row.name)}</a></td><td>${row.played}</td><td>${row.won}</td><td>${row.lost}</td><td>${row.legsFor}</td><td>${row.legsAgainst}</td><td>${row.diff}</td><td class="gold font-bold">${row.points}</td><td>${Number(row.avg || 0).toFixed(1)}</td><td>${row.oneEighties || 0}</td></tr>`
+                (row) =>
+                  `<tr${row.injured ? ' class="is-injured"' : ""}><td class="gold">${row.rank}</td><td><a href="/player/${row.playerId}" class="inline-flex items-center gap-2">${avatarImg({ id: row.playerId, name: row.name, nickname: row.nickname, hasAvatar: row.hasAvatar, avatarUrl: row.hasAvatar ? `/api/users/${row.playerId}/avatar` : "" }, 28)}${esc(row.name)}</a>${row.injured ? ` <span class="text-xs uppercase tracking-widest text-muted">Injured</span>` : ""}</td><td>${row.played}</td><td>${row.won}</td><td>${row.lost}</td><td>${row.legsFor}</td><td>${row.legsAgainst}</td><td>${row.diff}</td><td class="gold font-bold">${row.points}</td><td>${Number(row.avg || 0).toFixed(1)}</td><td>${row.oneEighties || 0}</td></tr>`
               )
-              .join("")}</tbody></table></div>`
+              .join("")}</tbody></table>${(d.standings || []).some((row) => row.injured) ? `<p class="mt-2 text-xs text-muted">* is an injured player and is not given a place. Admin shows how many of those spots still need to be filled.</p>` : ""}</div>`
       }
     </div>`,
     { arena: true }
   );
 }
 
+function divisionPlayerCard(player) {
+  const nick = String(player?.nickname || "").trim();
+  const real = String(player?.name || "").trim();
+  const label = real || nick || "Player";
+  const showNick = Boolean(nick) && nick.toLowerCase() !== label.toLowerCase();
+  return `<article class="division-player">
+    ${avatarImg({ id: player.id, name: real || nick, nickname: nick, hasAvatar: player.hasAvatar, avatarUrl: player.avatarUrl || "" }, 48)}
+    <div class="min-w-0">
+      <a class="division-player-name" href="/player/${Number(player.id)}">${esc(label)}</a>
+      ${showNick ? `<p class="division-player-nick">${esc(nick)}</p>` : ""}
+    </div>
+  </article>`;
+}
+async function pagePlayers() {
+  const d = await api("/api/players");
+  const divisions = Array.isArray(d.divisions) ? d.divisions : [];
+  const blocks = divisions
+    .map((division) => {
+      const players = Array.isArray(division.players) ? division.players : [];
+      const cards = players.map(divisionPlayerCard).join("");
+      return `<section class="mt-6">
+        <h2 class="text-lg font-bold">${esc(division.title || division.name || "Division")}</h2>
+        ${
+          cards
+            ? `<div class="division-player-grid mt-3">${cards}</div>`
+            : `<p class="mt-2 text-sm text-muted">No players placed in this division yet.</p>`
+        }
+      </section>`;
+    })
+    .join("");
+  return layout(
+    `<div class="mx-auto max-w-5xl px-4 py-10">
+      <p class="page-kicker text-xs font-semibold gold">TSH DARTS LEAGUE</p>
+      <h1 class="page-title mt-2 font-extrabold">Players</h1>
+      <p class="mt-2 text-sm text-muted">Everyone placed in a division. Select a name to open their profile.</p>
+      ${blocks || `<p class="mt-6 text-sm text-muted">No divisions yet.</p>`}
+    </div>`,
+    { arena: true }
+  );
+}
+
+function leagueFixtureCard(f) {
+  const mine = inThisMatch(f);
+  const bye = isByeFixture(f);
+  const proposed = !bye && f.scheduleStatus === "proposed" && f.proposedDate;
+  const proposalLine = bye
+    ? `<div class="mt-1 text-xs text-muted">Bye week. A 5–0 win is added when the next week is released, unless this spot is filled.</div>`
+    : f.byeAwarded
+      ? `<div class="mt-1 text-xs text-muted">Bye win, 5–0.</div>`
+    : proposed
+      ? `<div class="mt-1 text-xs gold">${esc(f.proposedByName || "Home player")} proposed ${esc(scheduleWhen(f))}${
+          isAwayPlayer(f) ? " · waiting on you to accept" : isHomePlayer(f) ? " · waiting on the visitor" : ""
+        }</div>`
+      : scheduleUnlocked(f)
+        ? `<div class="mt-1 text-xs gold">${f.scheduleStatus === "agreed" ? `Agreed: ${esc(scheduleWhen(f))}` : "Week 1 — the result can be submitted without accepting a time."}</div>`
+        : "";
+  const actions = bye
+    ? ""
+    : mine && f.status !== "played"
+      ? `<div class="mt-3 flex flex-wrap items-end gap-2">
+          ${scheduleActions(f)}
+          ${
+            scheduleUnlocked(f) && !f.hasBothScreenshots && f.status !== "submitted" && f.status !== "pending_verify"
+              ? `<a href="/my-matches?fixture=${f.id}" class="btn-gold">${needsMyVerify(f) ? "VERIFY STATS" : "SUBMIT RESULT"}</a>`
+              : needsMyVerify(f)
+                ? `<a href="/my-matches?fixture=${f.id}" class="btn-gold">VERIFY STATS</a>`
+                : ""
+          }
+        </div>`
+      : !state.user && f.status !== "played"
+        ? `<div class="mt-3"><a href="/sign-in" class="text-xs font-bold tracking-widest gold">SIGN IN TO PROPOSE A TIME OR SUBMIT A RESULT</a></div>`
+        : "";
+  return panel(
+    `<div id="fixture-${f.id}">
+      <div class="split-row">
+        <div class="min-w-0">
+          <div class="text-xs uppercase tracking-widest text-muted">${esc(fixtureWhen(f))}</div>
+          <div class="mt-1 font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)}</div>
+          ${f.resubmitRequested ? `<div class="mt-1 text-xs gold">Resubmit requested${f.resubmitNote ? `: ${esc(f.resubmitNote)}` : ""}</div>` : ""}
+          ${proposalLine}
+          ${fixtureNoticeBlock(f)}
+          ${actions}
+        </div>
+        <div class="shrink-0 fixture-side">${fixtureChatIcon(f)}${fixtureStatus(f)}</div>
+      </div>
+    </div>`
+  );
+}
+function fixturesWeekBoard(slug, leagueId, fixtures) {
+  const selectedKey = new URLSearchParams(location.search).get("week") || "";
+  const view = selectFixtureWeek(fixtureWeekGroups(fixtures), selectedKey);
+  if (!view.shown) return "";
+  const cards = view.shown.fixtures
+    .slice()
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || Number(a.id) - Number(b.id))
+    .map(leagueFixtureCard)
+    .join("");
+  if (!view.menu.length) return cards;
+  const menuLabel = view.previous.length ? "PREVIOUS WEEKS" : "OTHER WEEKS";
+  const options = [
+    `<option value="">Current week · ${esc(fixtureWeekTitle(view.current))}</option>`,
+    ...view.menu.map(
+      (group) =>
+        `<option value="${esc(group.key)}"${view.picked && view.picked.key === group.key ? " selected" : ""}>${esc(fixtureWeekTitle(group))}</option>`
+    ),
+  ].join("");
+  return `<div class="fixture-week-board">
+    <div class="fixture-week-bar">
+      <div>
+        <div class="text-xs font-bold tracking-widest gold">${view.picked ? "SELECTED WEEK" : "CURRENT WEEK"}</div>
+        <div class="mt-1 font-semibold">${esc(fixtureWeekTitle(view.shown))}</div>
+      </div>
+      <label class="fixture-week-select">
+        <span class="text-xs font-bold tracking-widest text-muted">${menuLabel}</span>
+        <select data-act="fixture-week" data-slug="${esc(slug)}" data-league="${esc(leagueId)}" aria-label="${menuLabel === "PREVIOUS WEEKS" ? "Previous weeks" : "Other weeks"}">${options}</select>
+      </label>
+    </div>
+    <div class="mt-4 space-y-4">${cards}</div>
+  </div>`;
+}
 function passwordField(name, placeholder, autocomplete, extra = "") {
   return `<div class="password-wrap">
     <input name="${name}" type="password" placeholder="${placeholder}" autocomplete="${autocomplete}" ${extra}>
@@ -1558,6 +2239,7 @@ function leagueChangeInner(u) {
   const pending = Array.isArray(u.pendingLeagueRequests) ? u.pendingLeagueRequests : [];
   const pendingJoin = pending.find((r) => r.kind === "join");
   const pendingDrops = pending.filter((r) => r.kind === "drop");
+  const pendingInjuries = pending.filter((r) => r.kind === "injury");
   const pendingDropAll = pendingDrops.find((r) => r.scope === "all" || r.leagueId == null);
   const dropPendingIds = new Set(pendingDrops.filter((r) => r.leagueId != null).map((r) => Number(r.leagueId)));
   const opens = Array.isArray(u.openJoinRegionals) && u.openJoinRegionals.length ? u.openJoinRegionals : u.openJoinRegional ? [u.openJoinRegional] : [];
@@ -1565,7 +2247,7 @@ function leagueChangeInner(u) {
   const list =
     leagues.length
       ? `<ul class="mt-3 space-y-1 text-sm">${leagues
-          .map((l) => `<li><b>${esc(l.title)}</b> <span class="text-muted">· ${esc(l.regionalName)}</span></li>`)
+          .map((l) => `<li><b>${esc(l.title)}</b> <span class="text-muted">· ${esc(l.regionalName)}</span>${l.injured ? ` <span class="gold">· Injured</span>` : ""}</li>`)
           .join("")}</ul>`
       : `<p class="mt-3 text-sm text-muted">You are not in a division yet. An admin will place you after you sign up.</p>`;
   const joinPicker =
@@ -1596,6 +2278,15 @@ function leagueChangeInner(u) {
         )
         .join("")}</div>`
     : "";
+  const injuryBlock = pendingInjuries.length
+    ? `<div class="mt-4 space-y-2">${pendingInjuries
+        .map(
+          (r) =>
+            `<div class="text-sm"><span class="gold">Injured-list request sent</span> for ${esc(r.leagueTitle || "all leagues")}. You stay in the division. Your fixtures become a vacancy once an owner or head admin confirms.
+             <form class="mt-2" data-form="CANCELLEAGUE"><input type="hidden" name="id" value="${r.id}"><button class="btn-ghost">CANCEL REQUEST</button></form></div>`
+        )
+        .join("")}</div>`
+    : "";
   const dropOptions = [
     ...dropChoices.map((l) => `<option value="${l.id}">${esc(l.title)} · ${esc(l.regionalName)}</option>`),
     dropChoices.length > 1 ? `<option value="all">All leagues</option>` : "",
@@ -1603,19 +2294,23 @@ function leagueChangeInner(u) {
   const dropForm =
     dropChoices.length
       ? `<form class="mt-4 space-y-3" data-form="DROPLEAGUE">
-          <p class="text-sm text-muted">Ask to leave one league or every league. You stay in the table until an owner or admin confirms. This sends a notification to every admin and owner.</p>
+          <p class="text-sm text-muted">Withdraw leaves the division. Injured list keeps you in the division and opens a vacancy for your fixtures. You stay listed until an owner or head admin confirms. This sends a notification to every admin and owner.</p>
           <select name="leagueId" required>${dropOptions}</select>
           <input name="note" maxlength="300" placeholder="Optional reason">
-          <button class="btn-ghost">ASK TO WITHDRAW</button>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-ghost" type="submit" name="intent" value="drop">ASK TO WITHDRAW</button>
+            <button class="btn-gold" type="submit" name="intent" value="injury">INJURED LIST</button>
+          </div>
         </form>`
       : !leagues.length
-        ? `<p class="mt-4 text-sm text-muted">After you are placed, you can ask to withdraw from one or all of your leagues here.</p>`
+        ? `<p class="mt-4 text-sm text-muted">After you are placed, you can ask to withdraw or join the injured list from here.</p>`
         : "";
   return `<h3 class="text-sm font-bold tracking-widest uppercase gold">Leagues</h3>
-      <p class="mt-1 text-sm text-muted">You play in the International League. Regional leagues are coming soon. You can ask to leave a league from here.</p>
+      <p class="mt-1 text-sm text-muted">You play in the International League. Regional leagues are coming soon. You can ask to leave a league, or sit out on the injured list and keep your place for next season.</p>
       ${list}
       ${joinBlock}
       ${dropBlock}
+      ${injuryBlock}
       ${dropForm}`;
 }
 async function pageDashboard() {
@@ -1626,6 +2321,13 @@ async function pageDashboard() {
     /* keep existing user */
   }
   const d = await api("/api/my-fixtures");
+  let pushReady = false;
+  try {
+    const pushCfg = await api("/api/account/push/config");
+    pushReady = Boolean(pushCfg.configured && pushCfg.publicKey);
+  } catch {
+    pushReady = false;
+  }
   const u = state.user;
   const next = d.fixtures.find((f) => f.status === "scheduled");
   const played = d.fixtures.filter((f) => f.status === "played");
@@ -1657,6 +2359,9 @@ async function pageDashboard() {
       </div>
       ${state.error ? `<p class="mt-4 text-sm text-red-400">${esc(state.error)}</p>` : ""}
       ${state.notice ? `<p class="mt-4 text-sm gold">${esc(state.notice)}</p>` : ""}
+      ${statsAlertBanner()}
+      ${chatNoticeBanner()}
+      ${fixtureNoticeAlerts(d.fixtures, next?.id)}
       ${
         u.communityJoinPending
           ? panel(
@@ -1676,21 +2381,25 @@ async function pageDashboard() {
             )
           : ""
       }
-      <div class="mt-6 grid gap-4 md:grid-cols-3">
+      <div class="mt-6 grid gap-4 md:grid-cols-4">
         ${panel(`<div class="text-xs tracking-widest text-muted">NEXT MATCH</div><div class="mt-2 font-semibold">${next ? `${esc(next.homeName)} vs ${esc(next.awayName)}` : d.nextFixtureReleaseAt ? "Drops Sunday 12:00am GMT" : "None scheduled"}</div>${
           next
-            ? `<div class="mt-2 text-xs text-muted">${esc(fixtureWhen(next))}</div>
+            ? `<div class="mt-2 flex items-center justify-between gap-2"><div class="text-xs text-muted">${esc(fixtureWhen(next))}</div>${fixtureChatIcon(next)}</div>
+               ${fixtureNoticeBlock(next)}
                ${scheduleActions(next)}
                <div class="mt-3 flex flex-wrap gap-2">
                  ${
-                   scheduleUnlocked(next) && !next.hasBothScreenshots
-                     ? `<a href="/my-matches?fixture=${next.id}" class="btn-gold">SUBMIT SCREENSHOTS</a>`
+                   needsMyVerify(next)
+                     ? `<a href="/my-matches?fixture=${next.id}" class="btn-gold">VERIFY STATS</a>`
+                     : scheduleUnlocked(next) && !next.hasBothScreenshots
+                     ? `<a href="/my-matches?fixture=${next.id}" class="btn-gold">SUBMIT RESULT</a>`
                      : `<a href="/my-matches?fixture=${next.id}" class="btn-gold">OPEN MATCH</a>`
                  }
                </div>`
             : ""
         }`)}
         ${panel(`<div class="text-xs tracking-widest text-muted">RESULTS IN</div><div class="mt-2 text-3xl font-extrabold gold">${played.length}</div>`)}
+        ${panel(`<div class="text-xs tracking-widest text-muted">TO VERIFY</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => needsMyVerify(f)).length}</div>`)}
         ${panel(`<div class="text-xs tracking-widest text-muted">AWAITING ADMIN</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => f.status === "submitted").length}</div>`)}
       </div>
       <a href="/my-matches" class="mt-6 inline-block text-sm font-bold tracking-widest gold">OPEN MY MATCHES →</a>
@@ -1745,12 +2454,7 @@ async function pageDashboard() {
             <button class="btn-gold">SAVE ACCOUNT</button>
           </form>`)}
       </div>
-      ${panel(`<h2 class="text-lg font-bold">Match notifications</h2>
-        <p class="mt-1 text-sm text-muted">Get an email when you have a match coming up this week, and again shortly before it starts.</p>
-        <form class="mt-4" data-form="NOTIFY">
-          <label class="check-row"><input type="checkbox" name="email" ${u.notifyPrefs?.email === false ? "" : "checked"}> Email me about upcoming matches</label>
-          <button class="btn-gold mt-4">SAVE PREFERENCES</button>
-        </form>`, "mt-4")}
+      ${panel(matchAlertsPanel(u, pushReady), "mt-4")}
       ${panel(`<h2 class="text-lg font-bold">Profile picture</h2>
         <p class="mt-1 text-sm text-muted">Phone photos, PNG, JPG, or WEBP. We resize it automatically. Shows on your dashboard, player page, and league table.</p>
         <div class="mt-4 flex flex-wrap items-center gap-4">${avatarImg(u, 72)}
@@ -1845,7 +2549,9 @@ async function pageMyMatches() {
   return layout(
     `<div class="mx-auto max-w-3xl px-4 py-10">
       <h1 class="page-title font-extrabold">My Matches</h1>
-      <p class="mt-2 text-sm text-muted">The home player proposes a date and time. After the visiting player accepts, upload both DartCounter screenshots together. The site will try to read the stats; a division admin verifies them before they count.</p>
+      <p class="mt-2 text-sm text-muted">The home player proposes a date and time. After the visiting player accepts, either player uploads both DartCounter screenshots and types the match stats. The other player verifies those numbers. A division admin then approves them onto the league table. Open the chat icon on a pending match to agree when to play. Your opponent is notified when you send a message.</p>
+      ${statsAlertBanner()}
+      ${chatNoticeBanner()}
       ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
       ${state.notice ? `<p class="mt-3 text-sm gold">${esc(state.notice)}</p>` : ""}
       ${weeklyReleaseNote(d)}
@@ -1857,22 +2563,42 @@ async function pageMyMatches() {
             const action = screenshotUploader(f);
             return panel(`<div id="fixture-${f.id}" class="grid gap-3 md:grid-cols-[1fr_260px] md:items-start ${new URLSearchParams(location.search).get("fixture") === String(f.id) ? "fixture-highlight" : ""}">
                 <div><div class="text-xs uppercase tracking-widest text-muted">${esc(f.leagueName)} · ${esc(fixtureWhen(f))}</div>
-                <div class="mt-1 text-lg font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)}</div>
-                <div class="mt-1 text-xs text-muted">${f.screenshotCount || 0}/2 screenshots uploaded${hasNumericExtracted(f.extractedStats) ? " · stats extracted, awaiting admin verify" : ""}</div>
+                <div class="mt-1 flex items-start justify-between gap-2"><div class="text-lg font-semibold">${esc(f.homeName)} vs ${esc(f.awayName)}</div>${fixtureChatIcon(f)}</div>
+                ${f.resubmitRequested ? `<div class="mt-1 text-xs gold">Resubmit requested${f.resubmitNote ? `: ${esc(f.resubmitNote)}` : ". Submit the screenshots and stats again."}</div>` : ""}
+                <div class="mt-1 text-xs text-muted">${
+                  isByeFixture(f)
+                    ? "Bye week. A 5–0 win is added when the next week is released, unless this spot is filled."
+                    : f.byeAwarded
+                    ? "Bye win. Counted as 5–0 when the next week was released."
+                    : f.status === "played"
+                    ? "Result confirmed."
+                    : f.status === "pending_verify"
+                    ? needsMyVerify(f)
+                      ? "Check the screenshots and stats, then verify or send them back."
+                      : "Waiting for the other player to verify these stats."
+                    : f.status === "submitted"
+                    ? "Both players agreed these stats. Waiting for admin approval."
+                    : `${f.screenshotCount || 0}/2 screenshots uploaded`
+                }</div>
                 ${
                   f.dartcounterFlagged
-                    ? `<div class="mt-1 text-xs gold">DartCounter result recorded for the agreed date${f.dartcounterScore ? ` · ${esc(f.dartcounterScore)}` : ""}. Screenshots and admin verify still make it count.</div>`
+                    ? `<div class="mt-1 text-xs gold">DartCounter result recorded for the agreed date${f.dartcounterScore ? ` · ${esc(f.dartcounterScore)}` : ""}. Screenshots and admin approval still make it count.</div>`
                     : ""
                 }
                 ${
-                  f.hasBothScreenshots || f.status === "submitted"
-                    ? `<div class="mt-1 text-xs gold">${hasNumericExtracted(f.extractedStats) ? "Stats extracted, awaiting admin verify." : "Screenshots in — awaiting admin verify."}</div>`
+                  isByeFixture(f) || f.status === "played"
+                    ? ""
+                    : f.status === "submitted"
+                    ? `<div class="mt-1 text-xs gold">Awaiting admin approval. Stats hit the table after that.</div>`
+                    : f.status === "pending_verify"
+                    ? ""
                     : f.scheduleStatus === "proposed" && f.scheduleAcceptRequired !== false
                     ? `<div class="mt-1 text-xs gold">${esc(f.proposedByName || "Home player")} proposed ${esc(scheduleWhen(f))}${isAwayPlayer(f) ? " · waiting on you" : isHomePlayer(f) ? " · waiting on the visitor" : ""}</div>`
                     : scheduleUnlocked(f)
-                      ? `<div class="mt-1 text-xs gold">${f.scheduleStatus === "agreed" ? `Agreed kickoff ${esc(scheduleWhen(f))}` : "Screenshots can be submitted now."}</div>`
+                      ? `<div class="mt-1 text-xs gold">${f.scheduleStatus === "agreed" ? `Agreed kickoff ${esc(scheduleWhen(f))}` : "You can submit the result now."}</div>`
                       : `<div class="mt-1 text-xs text-muted">Home player still needs to propose a date and time.</div>`
                 }
+                ${fixtureNoticeBlock(f)}
                 ${scheduleActions(f)}
                 </div>
                 ${action}
@@ -1902,10 +2628,10 @@ async function pagePlayer(id) {
     `<div class="mx-auto max-w-3xl px-4 py-10">
       ${panel(`<div class="flex flex-wrap items-center gap-4"><div>${avatarImg(d.player, 72)}</div><div class="min-w-0"><p class="page-kicker text-xs gold">${esc((d.regionals || []).map((r) => r.fullTitle).join(" · ") || d.regional?.fullTitle || "Unplaced")}</p>
         <h1 class="page-title mt-2 font-extrabold">${esc(d.player.nickname || d.player.name)}</h1>
-        <p class="mt-2 break-words text-muted">${esc((d.leagues || []).map((l) => l.title || l.name).join(" · ") || d.league?.name || "Awaiting division")} · Avg ${esc(d.player.avg)}</p></div></div>`)}
+        <p class="mt-2 break-words text-muted">${esc((d.leagues || []).map((l) => l.title || l.name).join(" · ") || d.league?.name || "Awaiting division")} · Avg ${esc(d.player.avg)}${(d.player.injuredLeagueIds || []).length ? " · Injured" : ""}</p></div></div>`)}
       ${Number(state.user?.id) === Number(d.player?.id) ? panel(`<h2 class="text-lg font-bold">Player profile</h2>${leagueChangeInner(state.user)}`, "mt-6") : ""}
       <div class="mt-4 space-y-3">${d.fixtures
-        .map((f) => panel(`<div class="split-row"><div class="min-w-0">${esc(f.homeName)} vs ${esc(f.awayName)}<div class="text-xs text-muted">${esc(f.date)}</div></div><div class="shrink-0 font-bold gold">${f.status === "played" ? `${f.homeLegs}–${f.awayLegs}` : f.status === "submitted" ? "In review" : "TBD"}</div></div>`))
+        .map((f) => panel(`<div class="split-row"><div class="min-w-0">${esc(f.homeName)} vs ${esc(f.awayName)}<div class="text-xs text-muted">${esc(f.date)}</div>${fixtureNoticeText(f) ? `<div class="fixture-notice mt-2"><div class="text-xs font-bold tracking-widest gold">FIXTURE NOTICE</div><p class="mt-1 text-sm leading-relaxed">${esc(fixtureNoticeText(f))}</p></div>` : ""}</div><div class="shrink-0 fixture-side">${fixtureChatIcon(f)}<div class="font-bold gold">${isByeFixture(f) ? "BYE" : f.status === "played" ? `${f.homeLegs}–${f.awayLegs}` : f.status === "submitted" ? "In review" : f.status === "pending_verify" ? "To verify" : "TBD"}</div></div></div>`))
         .join("")}</div>
     </div>`,
     { arena: true }
@@ -2052,6 +2778,125 @@ function newsComposeTools() {
       </div>
     </div>`;
 }
+function staffActionLabel(action) {
+  const labels = {
+    approve_result: "Approved match",
+    override_result: "Changed stats",
+    place_player: "Placed player",
+    unplace_player: "Unplaced player",
+    create_player: "Created player",
+    delete_player: "Deleted player",
+    create_fixture: "Created fixture",
+    generate_fixtures: "Generated fixtures",
+    delete_fixture: "Deleted fixture",
+    clear_result: "Cleared result",
+    clear_league: "Cleared league",
+    skip_accept: "Skip accept",
+    assign_owner: "Assigned owner",
+    assign_head_admin: "Assigned Head Admin",
+    assign_admin: "Assigned Division Admin",
+    revoke_head_admin: "Removed Head Admin",
+    revoke_admin: "Removed Division Admin",
+    request_remove_owner: "Requested owner removal",
+    request_remove_admin: "Requested admin removal",
+    approve_removal: "Approved removal",
+    reject_removal: "Dismissed removal",
+    resolve_request: "Resolved request",
+    dismiss_request: "Dismissed request",
+    injury_list: "Placed on injured list",
+    clear_injury: "Returned from injured list",
+    post_news: "Posted news",
+    delete_news: "Deleted news",
+    post_tournament: "Posted tournament",
+    update_tournament: "Updated tournament",
+    delete_tournament: "Removed tournament",
+    tournament_bracket: "Generated bracket",
+    tournament_result: "Recorded tournament result",
+    tournament_teams: "Edited tournament teams",
+    add_region: "Added region",
+    update_region: "Updated region",
+    delete_region: "Removed region",
+    add_division: "Added division",
+    rename_division: "Renamed division",
+    delete_division: "Removed division",
+  };
+  return labels[action] || String(action || "").replace(/_/g, " ");
+}
+function staffWhen(iso) {
+  if (!iso) return "Never";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "—";
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.round(hrs / 24)}d ago`;
+}
+function staffActivityPanel(activity) {
+  if (!activity) {
+    return collapsiblePanel({
+      id: "staff-activity",
+      title: "Staff activity",
+      extra: "mt-6",
+      body: `<p class="mt-1 text-sm text-muted">Owners only. Could not load the private admin log.</p>`,
+    });
+  }
+  const summary = activity.summary || {};
+  const byActor = Array.isArray(summary.byActor) ? summary.byActor : [];
+  const entries = Array.isArray(activity.entries) ? activity.entries.slice(0, 80) : [];
+  const rows = byActor.length
+    ? byActor
+        .map((row) => {
+          const idle = !row.actions7d;
+          return `<tr class="${idle ? "staff-idle" : ""}">
+            <td>${esc(row.actorName)}</td>
+            <td>${esc(row.role)}</td>
+            <td title="${esc(row.lastAt || "")}">${esc(staffWhen(row.lastAt))}${row.lastSummary ? `<div class="text-xs text-muted">${esc(row.lastSummary)}</div>` : ""}</td>
+            <td>${row.approvals7d}</td>
+            <td>${row.approvals30d}</td>
+            <td>${row.overrides30d}</td>
+            <td>${row.actions7d} / ${row.actions30d}</td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="7" class="text-sm text-muted">No staff assigned yet.</td></tr>`;
+  const log = entries.length
+    ? entries
+        .map(
+          (e) =>
+            `<div class="staff-log-row">
+              <div class="staff-log-when" title="${esc(e.at || "")}">${esc(staffWhen(e.at))}</div>
+              <div>
+                <div class="text-sm"><b>${esc(e.actorName)}</b> · ${esc(e.actorRole || "")} · ${esc(staffActionLabel(e.action))}</div>
+                <div class="text-xs text-muted">${esc(e.summary || "")}</div>
+              </div>
+            </div>`
+        )
+        .join("")
+    : `<p class="text-sm text-muted">No admin work logged yet. Approvals, stat changes, placements, and other desk actions will show here.</p>`;
+  const approvals7d = summary.approvals7d || 0;
+  return collapsiblePanel({
+    id: "staff-activity",
+    title: "Staff activity",
+    extra: "mt-6",
+    meta: `${approvals7d} approval${approvals7d === 1 ? "" : "s"} in 7 days`,
+    body: `<p class="mt-1 text-sm text-muted">Private to owners. Head Admins and Division Admins cannot see this. Use it to check how often staff are approving matches, changing stats, and keeping the league moving.</p>
+      <p class="mt-2 text-xs text-muted">${approvals7d} match approval${approvals7d === 1 ? "" : "s"} in 7 days · ${summary.approvals30d || 0} in 30 days · ${summary.totalEntries || 0} logged action${summary.totalEntries === 1 ? "" : "s"}</p>
+      <div class="table-wrap staff-activity mt-4 rounded-lg">
+        <table>
+          <thead><tr>${["Staff", "Role", "Last action", "Approvals 7d", "Approvals 30d", "Stat changes 30d", "Actions 7d / 30d"].map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="mt-5">${deskFold({
+        id: "staff-recent-log",
+        title: "Recent log",
+        meta: `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
+        body: `<div class="staff-log">${log}</div>`,
+      })}</div>`,
+  });
+}
 function rememberStructureOpen(id) {
   const n = Number(id);
   if (!n) return;
@@ -2063,7 +2908,7 @@ function forgetStructureOpen(id) {
   const n = Number(id);
   state.structureOpenIds = (Array.isArray(state.structureOpenIds) ? state.structureOpenIds : []).filter((x) => Number(x) !== n);
 }
-function structureRegionFold(r, openIds) {
+function structureRegionFold(r, openIds, editingDivisionId) {
   const leagues = r.leagues || [];
   const open = openIds.has(Number(r.id));
   const countLabel = leagues.length === 1 ? "1 division" : `${leagues.length} divisions`;
@@ -2071,10 +2916,19 @@ function structureRegionFold(r, openIds) {
   const divisionRows = leagues.length
     ? leagues
         .map((l) => {
-          const action = l.canDelete
-            ? `<form data-form="DELETELEAGUE" data-id="${l.id}"><button class="btn-ghost">REMOVE</button></form>`
+          const editing = Number(editingDivisionId) === Number(l.id);
+          const remove = l.canDelete
+            ? `<form data-form="DELETELEAGUE" data-id="${l.id}"><button class="btn-ghost" type="submit">REMOVE</button></form>`
             : `<span class="text-xs text-muted">Last division</span>`;
-          return `<div class="structure-div-row"><span>${esc(l.displayName || l.name)}</span>${action}</div>`;
+          const edit = editing
+            ? `<form class="structure-div-edit" data-form="RENAMELEAGUE" data-id="${l.id}">
+                <input name="name" required maxlength="40" value="${esc(l.displayName || l.name)}" aria-label="Division name">
+                <button class="btn-gold" type="submit">SAVE</button>
+                <button class="btn-ghost" type="button" data-act="edit-division" data-id="${l.id}">CANCEL</button>
+              </form>`
+            : `<button type="button" class="btn-ghost" data-act="edit-division" data-id="${l.id}">EDIT</button>`;
+          const label = editing ? "" : `<span class="structure-div-name">${esc(l.displayName || l.name)}</span>`;
+          return `<div class="structure-div-row${editing ? " is-editing" : ""}">${label}<span class="structure-div-actions">${edit}${remove}</span></div>`;
         })
         .join("")
     : `<p class="text-sm text-muted">No divisions yet.</p>`;
@@ -2103,13 +2957,12 @@ function structureRegionFold(r, openIds) {
     </div>
   </details>`;
 }
-function structureDeskHtml(regionals, openIds, addOpen) {
+function structureDeskHtml(regionals, openIds, addOpen, editingDivisionId) {
   const ids = new Set((openIds || []).map(Number).filter(Boolean));
   const folds = regionals.length
-    ? regionals.map((r) => structureRegionFold(r, ids)).join("")
+    ? regionals.map((r) => structureRegionFold(r, ids, editingDivisionId)).join("")
     : `<p class="text-sm text-muted">No regions yet.</p>`;
-  return `<h2 class="text-lg font-bold">Regions, leagues &amp; divisions</h2>
-    <p class="mt-1 text-sm text-muted">Only owners can add or remove a region, league, or division. Open a dropdown to manage one. The International League cannot be removed, and it must keep at least one division.</p>
+  return `<p class="mt-1 text-sm text-muted">Only owners can add or remove a region, and add, rename, or remove a division. Open a dropdown to manage one. The International League cannot be removed, and it must keep at least one division.</p>
     <div class="structure-folds">${folds}</div>
     <details class="structure-fold structure-add-region"${addOpen ? " open" : ""}>
       <summary><span class="structure-fold-title">Add a region or league</span></summary>
@@ -2122,8 +2975,263 @@ function structureDeskHtml(regionals, openIds, addOpen) {
       </div>
     </details>`;
 }
+function deskFoldOpen(id) {
+  return Boolean(state.deskFolds?.[id]);
+}
+function deskBoxOpen(id, fallback = false) {
+  const folds = state.deskFolds || {};
+  if (Object.prototype.hasOwnProperty.call(folds, id)) return Boolean(folds[id]);
+  return fallback;
+}
+function collapsiblePanel({ id, title, body, extra = "", meta = "", startOpen = false }) {
+  const open = deskBoxOpen(id, startOpen);
+  return `<details class="glass rounded-xl desk-box ${extra}" data-desk-fold="${esc(id)}"${open ? " open" : ""}>
+    <summary class="desk-box-summary">
+      <span class="desk-box-heading">
+        <h2 class="text-lg font-bold">${title}</h2>
+        ${meta ? `<span class="desk-box-meta">${meta}</span>` : ""}
+      </span>
+    </summary>
+    <div class="desk-box-body">${body}</div>
+  </details>`;
+}
+function fixtureDeskStatus(f) {
+  if (f.status === "played" && f.byeAwarded) return `${f.homeLegs}–${f.awayLegs} bye`;
+  if (f.status === "played") return `${f.homeLegs}–${f.awayLegs}`;
+  if (f.status === "submitted") return "awaiting admin";
+  if (f.status === "pending_verify") return "awaiting opponent";
+  return f.scheduleStatus || "scheduled";
+}
+function fixturesGroupedByLeague(fixtures, leagues) {
+  const groups = new Map();
+  for (const l of leagues || []) {
+    groups.set(Number(l.id), { league: l, fixtures: [] });
+  }
+  for (const f of fixtures || []) {
+    const id = Number(f.leagueId);
+    if (!groups.has(id)) groups.set(id, { league: { id, title: f.leagueName, name: f.leagueName }, fixtures: [] });
+    groups.get(id).fixtures.push(f);
+  }
+  return [...groups.values()]
+    .filter((g) => g.fixtures.length)
+    .map((g) => {
+      g.fixtures.sort((a, b) => Number(a.season || 1) - Number(b.season || 1) || Number(a.week || 0) - Number(b.week || 0) || Number(a.id) - Number(b.id));
+      return g;
+    });
+}
+function deskFold({ id, title, meta, body }) {
+  return `<details class="structure-fold" data-desk-fold="${esc(id)}"${deskFoldOpen(id) ? " open" : ""}>
+    <summary>
+      <span class="structure-fold-copy">
+        <span class="structure-fold-title">${title}</span>
+        ${meta ? `<span class="structure-fold-meta">${meta}</span>` : ""}
+      </span>
+    </summary>
+    <div class="structure-fold-body desk-fold-body">${body}</div>
+  </details>`;
+}
+function manageFixturePlayerOptions(players, selectedId) {
+  const selected = selectedId == null || selectedId === "" ? "bye" : String(selectedId);
+  const bye = `<option value="bye"${selected === "bye" ? " selected" : ""}>Bye</option>`;
+  const rest = (players || [])
+    .map((p) => `<option value="${p.id}"${String(p.id) === selected ? " selected" : ""}>${esc(p.name)}</option>`)
+    .join("");
+  return `${bye}${rest}`;
+}
+function manageFixtureEditForm(f, players) {
+  const played = f.status === "played" && !f.byeAwarded;
+  return `<form class="manage-fixture-edit" data-form="EDITFIXTURE" data-id="${f.id}">
+      <label>Week<input name="week" type="number" min="1" required value="${esc(f.week || 1)}"></label>
+      <label>Week starts<input name="weekStart" type="date" required value="${esc(String(f.weekStart || f.date || "").slice(0, 10))}"></label>
+      <label>Match date<input name="date" type="date" value="${esc(String(f.date || "").slice(0, 10))}"></label>
+      <label>Time<input name="time" type="time" value="${esc(f.time || "")}"></label>
+      <label>Home<select name="homeId" required>${manageFixturePlayerOptions(players, f.homeId)}</select></label>
+      <label>Away<select name="awayId" required>${manageFixturePlayerOptions(players, f.awayId)}</select></label>
+      ${
+        played
+          ? `<label>Home legs<input name="homeLegs" inputmode="numeric" value="${esc(f.homeLegs ?? "")}"></label>
+             <label>Away legs<input name="awayLegs" inputmode="numeric" value="${esc(f.awayLegs ?? "")}"></label>`
+          : ""
+      }
+      <div class="manage-fixture-edit-actions">
+        <button class="btn-gold" type="submit">SAVE</button>
+        <button class="btn-ghost" type="button" data-act="edit-fixture" data-id="${f.id}">CLOSE</button>
+      </div>
+    </form>
+    ${
+      played
+        ? `<p class="manage-fixture-edit-note">Saving keeps this result. Change the legs here if the score should change. Remove deletes the match.</p>`
+        : f.byeAwarded
+          ? `<p class="manage-fixture-edit-note">This 5–0 is the default bye win. It is added when the next week is released. Choose a player for the open spot and save to turn it back into a match.</p>`
+          : `<p class="manage-fixture-edit-note">Choose Bye on one side to give that player the week off. The 5–0 win is added when the next week is released. Filling that spot before then turns it into a match. Filling it after the 5–0 is on the table gives the new player that win or loss. Week starts is the Sunday the fixture is released.</p>`
+    }`;
+}
+function manageFixturesDesk(d, allLeagueOptions) {
+  const groups = fixturesGroupedByLeague(d.fixtures, d.allLeagues || d.leagues);
+  const openIds = new Set((state.manageLeagueOpenIds || []).map(Number));
+  const editingId = Number(state.editingFixtureId) || 0;
+  const folds = groups.length
+    ? groups
+        .map((g) => {
+          const title = g.league.title || g.league.name || "League";
+          const players = (d.users || []).filter((p) => userLeagueIds(p).includes(Number(g.league.id)));
+          const rows = g.fixtures
+            .map((f) => {
+              const open = editingId === Number(f.id);
+              return `<div class="structure-div-row manage-fixture-row">
+                  <div class="manage-fixture-main">
+                    <span>S${esc(f.season || 1)} W${esc(f.week)} · ${esc(f.homeName)} vs ${esc(f.awayName)} · ${esc(fixtureDeskStatus(f))}${f.scheduleAcceptRequired === false ? " · skip accept" : ""}${f.released === false ? " · unreleased" : ""}${f.resubmitRequested ? " · resubmit requested" : ""}</span>
+                    <div class="flex flex-wrap items-center gap-2">
+                      ${fixtureChatIcon(f)}
+                      <button type="button" class="btn-ghost" data-act="edit-fixture" data-id="${f.id}">${open ? "CLOSE" : "EDIT"}</button>
+                      ${
+                        f.status !== "played"
+                          ? `<form data-form="SKIPACCEPT" data-id="${f.id}"><input type="hidden" name="skipVisitorAccept" value="${f.scheduleAcceptRequired === false ? "0" : "1"}"><button class="btn-ghost">${f.scheduleAcceptRequired === false ? "REQUIRE ACCEPT" : "SKIP ACCEPT (THIS MATCH)"}</button></form>`
+                          : ""
+                      }
+                      <form data-form="DELETEFIXTURE" data-id="${f.id}"><button class="btn-ghost">REMOVE</button></form>
+                    </div>
+                  </div>
+                  ${open ? manageFixtureEditForm(f, players) : ""}
+                </div>`;
+            })
+            .join("");
+          return `<details class="structure-fold" data-manage-league-id="${g.league.id}"${openIds.has(Number(g.league.id)) ? " open" : ""}>
+            <summary>
+              <span class="structure-fold-copy">
+                <span class="structure-fold-title">${esc(title)}</span>
+                <span class="structure-fold-meta">${g.fixtures.length} match${g.fixtures.length === 1 ? "" : "es"}</span>
+              </span>
+            </summary>
+            <div class="structure-fold-body">${rows}</div>
+          </details>`;
+        })
+        .join("")
+    : `<p class="text-sm text-muted">No fixtures yet.</p>`;
+  return deskFold({
+    id: "manage-fixtures",
+    title: "Manage fixtures",
+    meta: `${d.fixtures.length} match${d.fixtures.length === 1 ? "" : "es"}`,
+    body: `<p class="text-sm text-muted">Open a league, then edit or remove a match. Played matches can be edited or removed. The score stays unless you change the legs. Clear a whole league (optionally one season) before generating a new season — only one season per league is allowed.</p>
+      <form class="mt-3 grid gap-3 md:grid-cols-3" data-form="CLEARLEAGUE">
+        <select name="leagueId" required><option value="">League</option>${allLeagueOptions}</select>
+        <input name="season" type="number" min="1" placeholder="Season (blank = all)">
+        <button class="btn-ghost">CLEAR FIXTURES</button>
+      </form>
+      <div class="structure-folds">${folds}</div>`,
+  });
+}
+function fixtureNoticeEditor(f) {
+  const live = fixtureNoticeText(f);
+  return `<form class="fixture-notice-form" data-form="FIXTURENOTICE" data-id="${f.id}">
+      <label>Notice for the players
+        <textarea name="text" maxlength="400" rows="3" placeholder="Overdue, extension granted, or anything else they should know">${esc(live)}</textarea>
+      </label>
+      <div class="manage-fixture-edit-actions">
+        <button class="btn-gold" type="submit">SAVE NOTICE</button>
+        <button class="btn-ghost" type="button" data-act="notice-fixture" data-id="${f.id}">CLOSE</button>
+      </div>
+      <p class="manage-fixture-edit-note">Players see this on the fixture, on My Matches, and on the Player Hub. Clear the box and save to remove it.</p>
+    </form>`;
+}
+function fixtureNoticesDesk(d) {
+  const groups = fixturesGroupedByLeague(d.fixtures, d.leagues);
+  const openIds = new Set((state.noticeLeagueOpenIds || []).map(Number));
+  const editingId = Number(state.noticeFixtureId) || 0;
+  const liveCount = (d.fixtures || []).filter((f) => fixtureNoticeText(f)).length;
+  const folds = groups.length
+    ? groups
+        .map((g) => {
+          const title = g.league.title || g.league.name || "League";
+          const rows = g.fixtures
+            .map((f) => {
+              const open = editingId === Number(f.id);
+              const live = fixtureNoticeText(f);
+              return `<div class="structure-div-row manage-fixture-row">
+                  <div class="manage-fixture-main">
+                    <span>S${esc(f.season || 1)} W${esc(f.week)} · ${esc(f.homeName)} vs ${esc(f.awayName)} · ${esc(fixtureDeskStatus(f))}${live ? " · notice on" : ""}</span>
+                    <button type="button" class="btn-ghost" data-act="notice-fixture" data-id="${f.id}">${open ? "CLOSE" : live ? "EDIT NOTICE" : "ADD NOTICE"}</button>
+                  </div>
+                  ${live && !open ? `<p class="fixture-notice-live">${esc(live)}</p>` : ""}
+                  ${open ? fixtureNoticeEditor(f) : ""}
+                </div>`;
+            })
+            .join("");
+          return `<details class="structure-fold" data-notice-league-id="${g.league.id}"${openIds.has(Number(g.league.id)) ? " open" : ""}>
+            <summary>
+              <span class="structure-fold-copy">
+                <span class="structure-fold-title">${esc(title)}</span>
+                <span class="structure-fold-meta">${g.fixtures.length} match${g.fixtures.length === 1 ? "" : "es"}</span>
+              </span>
+            </summary>
+            <div class="structure-fold-body">${rows}</div>
+          </details>`;
+        })
+        .join("")
+    : `<p class="text-sm text-muted">No fixtures yet. Add a match, then attach a notice here.</p>`;
+  return deskFold({
+    id: "fixture-notices",
+    title: "Fixture notices",
+    meta: liveCount ? `${liveCount} live` : "none live",
+    body: `<p class="text-sm text-muted">Owners, Head Admins, and Division Admins can leave a note on a match. Use it when a fixture is overdue, an extension has been given, or the players should know anything else. It shows on that fixture for the players and on the division fixtures list.</p>
+      <div class="structure-folds">${folds}</div>`,
+  });
+}
+function overwriteStatsDesk(d) {
+  const leagues = d.allLeagues || d.leagues || [];
+  const leagueId = Number(state.overrideLeagueId) || Number(leagues[0]?.id) || 0;
+  const inLeague = d.fixtures
+    .filter((f) => Number(f.leagueId) === leagueId)
+    .slice()
+    .sort((a, b) => Number(a.season || 1) - Number(b.season || 1) || Number(a.week || 0) - Number(b.week || 0) || Number(a.id) - Number(b.id));
+  const selected = inLeague.find((f) => f.id === Number(state.overrideFixtureId)) || null;
+  const leagueSelect = `<select data-act="override-league"><option value="">League</option>${leagues
+    .map((l) => `<option value="${l.id}"${Number(l.id) === leagueId ? " selected" : ""}>${esc(l.title || l.name)}</option>`)
+    .join("")}</select>`;
+  const matchSelect = `<select data-act="override-match"><option value="">Match</option>${inLeague
+    .map(
+      (f) =>
+        `<option value="${f.id}"${selected && f.id === selected.id ? " selected" : ""}>S${esc(f.season || 1)} W${esc(f.week)} · ${esc(f.homeName)} vs ${esc(f.awayName)} · ${esc(fixtureDeskStatus(f))}</option>`
+    )
+    .join("")}</select>`;
+  const form = selected
+    ? statsDesk([selected], selected.id, {
+        formKind: "OVERRIDE",
+        buttonLabel: "SAVE STATS",
+        emptyText: "Choose a match.",
+        hidePicker: true,
+        actions: (f) => `<div class="mt-2 flex gap-2">
+            <form data-form="CLEARRESULT" data-id="${f.id}"><button class="btn-ghost">CLEAR RESULT</button></form>
+            ${d.isOwner ? `<form data-form="DELETEFIXTURE" data-id="${f.id}"><button class="btn-ghost">DELETE MATCH</button></form>` : ""}
+          </div>`,
+      })
+    : `<p class="mt-3 text-sm text-muted">${inLeague.length ? "Choose a match to edit stats." : "No fixtures in that league yet."}</p>`;
+  return deskFold({
+    id: "overwrite-stats",
+    title: d.isOwner ? "Overwrite match stats" : "Override another admin",
+    meta: `${d.fixtures.length} match${d.fixtures.length === 1 ? "" : "es"}`,
+    body: `<p class="text-sm text-muted">${
+      d.isOwner
+        ? "Choose a league, then a match. Tables update as soon as you save. Owners can do this without a screenshot."
+        : "Choose a league, then a match. Head Admins can correct or clear a result another admin already confirmed. Tables update as soon as you save."
+    }</p>
+      <div class="mt-3 grid gap-3 md:grid-cols-2 desk-fold-selects">
+        ${leagueSelect}
+        ${matchSelect}
+      </div>
+      ${form}`,
+  });
+}
 async function pageAdmin() {
   const d = await api("/api/admin/overview");
+  let activity = null;
+  if (d.isOwner) {
+    try {
+      activity = await api("/api/admin/activity");
+    } catch {
+      activity = false;
+    }
+  }
   const everyone = d.users;
   const registered = everyone;
   const leaguesById = Object.fromEntries((d.allLeagues || d.leagues).map((l) => [l.id, l]));
@@ -2145,21 +3253,47 @@ async function pageAdmin() {
     const tag = tags.length ? ` · ${tags.join(" · ")}` : "";
     return `<option value="${p.id}">${esc(p.name)}${tag}${choiceLabel} · ${esc(where)}</option>`;
   };
+  const placeChoices = unplacedPlaceChoices(everyone);
+  const placeNameCounts = new Map();
+  for (const p of placeChoices) {
+    const key = String(p.name || "").trim().toLowerCase();
+    placeNameCounts.set(key, (placeNameCounts.get(key) || 0) + 1);
+  }
+  const placePlayerOption = (p) => {
+    const tags = [];
+    if (hasRole(p, "owner")) tags.push("Owner");
+    if (hasRole(p, "head_admin")) tags.push("Head Admin");
+    if (hasRole(p, "admin")) tags.push("Division Admin");
+    const nameKey = String(p.name || "").trim().toLowerCase();
+    const crowded = (placeNameCounts.get(nameKey) || 0) > 1;
+    return `<option value="${p.id}">${esc(placePlayerOptionLabel(p, { duplicateName: crowded, roles: tags }))}</option>`;
+  };
   const pending = d.applications;
   const review = d.fixtures.filter((f) => f.needsConfirm);
   const selectedReview = review.find((f) => f.id === Number(state.selectedResultId)) || review[0];
   if (selectedReview && selectedReview.hasBothScreenshots && !hasNumericExtracted(selectedReview.extractedStats)) {
     state._pendingScanId = selectedReview.id;
   }
-  const leagueOptions = d.leagues.map((l) => `<option value="${l.id}">${esc(l.title || l.name)}</option>`).join("");
+  const deskLeagues = d.canOverride ? d.allLeagues || d.leagues : d.leagues;
+  const spotCards = divisionSpotCards(d.openSeats, deskLeagues, everyone);
+  const leagueOptions = deskLeagues.map((l) => `<option value="${l.id}">${esc(l.title || l.name)}</option>`).join("");
   const allLeagueOptions = (d.allLeagues || d.leagues).map((l) => `<option value="${l.id}">${esc(l.title || l.name)}</option>`).join("");
   const structureRegionals = d.isOwner ? d.structure?.regionals || [] : [];
   const structurePanel = d.isOwner
-    ? panel(structureDeskHtml(structureRegionals, state.structureOpenIds, state.structureAddOpen), "mt-6")
+    ? collapsiblePanel({
+        id: "regions",
+        title: "Regions, leagues &amp; divisions",
+        extra: "mt-6",
+        meta: `${structureRegionals.length} region${structureRegionals.length === 1 ? "" : "s"}`,
+        body: structureDeskHtml(structureRegionals, state.structureOpenIds, state.structureAddOpen, state.editingDivisionId),
+      })
     : "";
-  const ownerSection = d.isOwner
-    ? `${structurePanel}${panel(`<h2 class="text-lg font-bold">Owners (${d.ownerSlots.used}/${d.ownerSlots.max})</h2>
-        <p class="mt-1 text-sm text-muted">Only these ${d.ownerSlots.max} people can assign Head Admins and Division Admins.</p>
+  const ownersPanel = d.isOwner
+    ? collapsiblePanel({
+        id: "owners",
+        title: `Owners (${d.ownerSlots.used}/${d.ownerSlots.max})`,
+        extra: "mt-6",
+        body: `<p class="mt-1 text-sm text-muted">Only these ${d.ownerSlots.max} people can assign Head Admins and Division Admins.</p>
         <div class="mt-3 space-y-2">${d.owners
           .map(
             (o) =>
@@ -2177,7 +3311,11 @@ async function pageAdmin() {
                 <button class="btn-gold">MAKE OWNER</button>
               </form>`
             : `<p class="mt-3 text-sm text-muted">All three owner slots are filled.</p>`
-        }`, "mt-6")}
+        }`,
+      })
+    : "";
+  const ownerSection = d.isOwner
+    ? `${structurePanel}
       ${panel(`<h2 class="text-lg font-bold">Head Admins</h2>
         <p class="mt-1 text-sm text-muted">Head Admins can override a confirmed result entered by another admin. They can also hold a Division Admin post at the same time. Only owners can add or remove Head Admins.</p>
         <div class="mt-3 space-y-2">${
@@ -2197,15 +3335,19 @@ async function pageAdmin() {
           <select name="userId" required><option value="">Registered player</option>${registered.filter((p) => !hasRole(p, "head_admin") && !hasRole(p, "owner")).map((p) => `<option value="${p.id}">${esc(p.name)}${hasRole(p, "admin") ? " · Division Admin" : ""}</option>`).join("")}</select>
           <button class="btn-gold">MAKE HEAD ADMIN</button>
         </form>`, "mt-4")}
-      ${panel(`<h2 class="text-lg font-bold">Division Admins</h2>
-        <p class="mt-1 text-sm text-muted">Each division lists this person as The Admin for player issues. Head Admins can also be assigned here.</p>
+      ${collapsiblePanel({
+        id: "division-admins",
+        title: "Division Admins",
+        extra: "mt-4",
+        meta: `${d.leagueAdmins.length} assigned`,
+        body: `<p class="mt-1 text-sm text-muted">Each division lists this person as The Admin for player issues. Head Admins can also be assigned here.</p>
         <div class="mt-3 space-y-2">${
           d.leagueAdmins.length
             ? d.leagueAdmins
                 .map(
                   (a) =>
                     `<form class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 py-2 text-sm" data-form="REVOKE" data-id="${a.id}" data-role="admin" data-league="${a.adminLeagueId || ""}">
-                      <span>${esc(a.name)}${hasRole(a, "head_admin") ? " · Head Admin" : ""} · ${esc(a.adminLeagueTitle || "Unassigned")}</span>
+                      <span>${esc(a.name)}${hasRole(a, "owner") ? " · Owner" : ""}${hasRole(a, "head_admin") ? " · Head Admin" : ""} · ${esc(a.adminLeagueTitle || "Unassigned")}</span>
                       <button class="btn-ghost">REMOVE ADMIN</button>
                     </form>`
                 )
@@ -2216,7 +3358,8 @@ async function pageAdmin() {
           <select name="userId" required><option value="">Registered player</option>${registered.map((p) => `<option value="${p.id}">${esc(p.name)}${hasRole(p, "head_admin") ? " · Head Admin" : ""}${hasRole(p, "admin") ? " · Division Admin" : ""}</option>`).join("")}</select>
           <select name="leagueId" required><option value="">League</option>${allLeagueOptions}</select>
           <button class="btn-gold">ASSIGN ADMIN</button>
-        </form>`, "mt-4")}`
+        </form>`,
+      })}`
     : "";
   const approvalCard = (a) => {
     const label =
@@ -2250,84 +3393,148 @@ async function pageAdmin() {
       : "";
   const headAdminSection =
     d.isHeadAdmin && !d.isOwner
-      ? panel(
-          `<h2 class="text-lg font-bold">Division Admins</h2>
-        <p class="mt-1 text-sm text-muted">You can request the removal of a Division Admin — an owner must approve it before it takes effect. Only owners can assign Division Admins or manage Head Admins.</p>
+      ? collapsiblePanel({
+          id: "division-admins",
+          title: "Division Admins",
+          extra: "mt-6",
+          meta: `${d.leagueAdmins.length} assigned`,
+          body: `<p class="mt-1 text-sm text-muted">You can request the removal of a Division Admin — an owner must approve it before it takes effect. Only owners can assign Division Admins or manage Head Admins.</p>
         <div class="mt-3 space-y-2">${
           d.leagueAdmins.length
             ? d.leagueAdmins
                 .map(
                   (a) =>
                     `<form class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 py-2 text-sm" data-form="REVOKE" data-id="${a.id}" data-role="admin" data-league="${a.adminLeagueId || ""}">
-                      <span>${esc(a.name)}${hasRole(a, "head_admin") ? " · Head Admin" : ""} · ${esc(a.adminLeagueTitle || "Unassigned")}</span>
+                      <span>${esc(a.name)}${hasRole(a, "owner") ? " · Owner" : ""}${hasRole(a, "head_admin") ? " · Head Admin" : ""} · ${esc(a.adminLeagueTitle || "Unassigned")}</span>
                       <button class="btn-ghost">REQUEST REMOVAL</button>
                     </form>`
                 )
                 .join("")
             : `<p class="text-sm text-muted">None assigned yet.</p>`
         }</div>`,
-          "mt-6"
-        )
+        })
       : "";
+  const publishedCount = (state.announcements || []).length;
+  const announcementPanel = collapsiblePanel({
+    id: "post-announcement",
+    title: "Post announcement",
+    extra: "mt-4",
+    meta: d.isOwner || d.isHeadAdmin ? `${publishedCount} published` : "",
+    body: `<p class="mt-1 text-sm text-muted">Owners, Head Admins, and Division Admins can publish. Only owners and Head Admins can delete. Use the buttons to center, indent, add paragraphs, or drop in emojis.</p>
+        <form class="mt-3 space-y-3" data-form="NEWS">
+          <input name="title" placeholder="Title" required>
+          ${newsComposeTools()}
+          <textarea name="body" rows="8" class="news-body-input" placeholder="Write the announcement…" required></textarea>
+          <div class="news-preview-wrap">
+            <p class="news-preview-label">Preview</p>
+            <div class="news-body news-preview" data-news-preview><p class="text-muted">Your formatted announcement will appear here.</p></div>
+          </div>
+          <button class="btn-gold">PUBLISH</button>
+        </form>
+        ${
+          d.isOwner || d.isHeadAdmin
+            ? `<div class="mt-6 space-y-3"><h3 class="text-sm font-bold tracking-widest uppercase text-muted">Published</h3>${
+                publishedCount
+                  ? (state.announcements || []).map((item) => newsCard(item, { canDelete: true, compact: true })).join("")
+                  : `<p class="text-sm text-muted">No announcements yet.</p>`
+              }</div>`
+            : ""
+        }`,
+  });
+  const pendingSignupsPanel = collapsiblePanel({
+    id: "pending-signups",
+    title: "Reserve Players",
+    extra: "mt-6",
+    meta: pending.length ? `${pending.length} waiting` : "none",
+    body: pending.length
+      ? pending
+          .map(
+            (a) =>
+              `<div class="split-row border-b border-white/10 py-2 text-sm"><span class="min-w-0 break-words">${esc(a.name)}${a.nickname ? ` “${esc(a.nickname)}”` : ""} · 3DA ${a.avg} · ${esc(a.regionalChoice || a.status)}${a.placedLeagues?.length ? ` · already in ${esc(a.placedLeagues.join(" · "))}` : ""}</span><span class="text-muted">${esc(a.dartcounterName || "")}</span></div>`
+          )
+          .join("")
+      : `<p class="mt-3 text-muted">None yet.</p>`,
+  });
   return layout(
     `<div class="mx-auto max-w-7xl px-4 py-10">
       <h1 class="page-title font-extrabold">${d.isOwner ? "Owner desk" : [d.isHeadAdmin ? "Head Admin" : "", hasRole(d.me, "admin") ? "Division Admin" : ""].filter(Boolean).join(" · ") || "Division Admin"}</h1>
       <p class="mt-2 text-muted">${
         d.isOwner
-          ? "Promote owners (max 3), add or remove regions and divisions, assign Head Admins and Division Admins, generate seasons, and run the league."
+          ? "You control every division, even when you are also a Division Admin. Promote owners (max 3), add or remove regions and divisions, assign staff, generate seasons, and run the league."
           : d.isHeadAdmin
-            ? "Verify extracted match stats, generate fixtures, and override another admin’s confirmed result when needed."
+            ? "Approve player-verified match stats, generate fixtures, and override another admin’s confirmed result when needed."
             : `Confirm results for ${esc(d.leagues[0]?.title || "your league")}.`
       }</p>
+      <p class="mt-3"><a href="/tournaments" class="text-sm font-bold tracking-widest gold">TOURNAMENTS →</a></p>
       ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
       ${state.notice ? `<p class="mt-3 gold">${esc(state.notice)}</p>` : ""}
+      ${ownersPanel}
       ${panel(`<h2 class="text-lg font-bold">Contact cards</h2>
         <p class="mt-1 text-sm text-muted">Each staff member has one Contact card. Owners who also run a league show Owner and Admin together. Edit the contact email from the Player Hub. The cards appear on About Us.</p>
-        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, "mt-6")}
+        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6")}
+      ${announcementPanel}
       <div class="mt-6 grid gap-4 md:grid-cols-4">
         ${[
           [d.stats.activePlayers, "PLAYERS"],
-          [pending.length, "PENDING SIGN-UPS"],
+          [pending.length, "RESERVE PLAYERS"],
           [review.length, "TO CONFIRM"],
           [d.fixtures.filter((f) => f.status === "scheduled").length, "OPEN FIXTURES"],
         ]
           .map(([v, l]) => panel(`<div class="text-center"><div class="text-3xl font-extrabold gold">${v}</div><div class="mt-1 text-xs tracking-widest text-muted">${l}</div></div>`))
           .join("")}
       </div>
+      ${d.isOwner ? staffActivityPanel(activity) : ""}
       ${approvalsSection}
       ${ownerSection}
       ${headAdminSection}
-      ${panel(`<h2 class="text-lg font-bold">Verify match stats</h2>
-        <p class="mt-1 text-sm text-muted">Pick a match. Screenshots are on the left. If the site read numbers from those shots they are pre-filled — check them, then save. Nothing is added to the table until you verify.</p>
-        ${statsDesk(review, state.selectedResultId, { formKind: "CONFIRM", buttonLabel: "VERIFY & SAVE TO TABLE", emptyText: "No screenshots waiting." })}`, "mt-6")}
-      ${panel(`<h2 class="text-lg font-bold">Pending sign-ups</h2>${
-        pending.length
-          ? pending
-              .map(
-                (a) =>
-                  `<div class="split-row border-b border-white/10 py-2 text-sm"><span class="min-w-0 break-words">${esc(a.name)}${a.nickname ? ` “${esc(a.nickname)}”` : ""} · 3DA ${a.avg} · ${esc(a.regionalChoice || a.status)}${a.placedLeagues?.length ? ` · already in ${esc(a.placedLeagues.join(" · "))}` : ""}</span><span class="text-muted">${esc(a.dartcounterName || "")}</span></div>`
-              )
-              .join("")
-          : `<p class="mt-3 text-muted">None yet.</p>`
-      }`, "mt-6")}
-      ${panel(`<h2 class="text-lg font-bold">League change requests</h2>
-        <p class="mt-1 text-sm text-muted">Players can ask from Player profile to withdraw from a league. Every admin and owner is emailed. Owners and Head Admins can drop a player here.</p>
+      ${panel(`<h2 class="text-lg font-bold">Approve match stats</h2>
+        <p class="mt-1 text-sm text-muted">Pick a match after both players have agreed the numbers. Screenshots are on the left. Check them, then save. Stats only hit the league table, 180s, and averages after you approve.</p>
+        ${statsDesk(review, state.selectedResultId, {
+          formKind: "CONFIRM",
+          buttonLabel: "APPROVE & SAVE TO TABLE",
+          emptyText: "No player-verified results waiting.",
+          actions: (f) => `<form class="mt-3 space-y-2" data-form="DECLINESTATS" data-id="${f.id}">
+            <input name="note" maxlength="400" placeholder="Optional note for the players">
+            <button class="btn-ghost w-full">DECLINE & REQUEST RESUBMIT</button>
+          </form>`,
+        })}`, "mt-6")}
+      ${pendingSignupsPanel}
+      ${panel(`<h2 class="text-lg font-bold">League change requests${(d.leagueRequests || []).length ? ` (${d.leagueRequests.length})` : ""}</h2>
+        <p class="mt-1 text-sm text-muted">Players can ask from Player profile to withdraw, or to go on the injured list. Injured list keeps them in the division and opens a vacancy for their fixtures. Every admin and owner is emailed. The player's name and email stay here until an owner or Head Admin confirms or dismisses the request.</p>
         ${
           (d.leagueRequests || []).length
             ? `<div class="mt-3 space-y-3">${d.leagueRequests
                 .map((r) => {
                   const join = r.kind === "join";
+                  const injury = r.kind === "injury";
                   const dropAll = !join && (r.scope === "all" || r.leagueId == null);
+                  const phrase = join
+                    ? `join ${esc(r.regionalName)}`
+                    : injury
+                      ? `injured list · ${esc(r.leagueTitle || "all leagues")}`
+                      : `withdraw from ${esc(r.leagueTitle || "all leagues")}`;
+                  const doneLabel = injury
+                    ? dropAll
+                      ? "INJURED LIST — ALL LEAGUES"
+                      : "PLACE ON INJURED LIST"
+                    : dropAll
+                      ? "DROP FROM ALL LEAGUES"
+                      : "DROP FROM LEAGUE";
+                  const waiting = injury
+                    ? `An owner or head admin can place them on the injured list${dropAll ? " for all leagues" : ""}. They stay in the division, and their fixtures become a vacancy.`
+                    : `An owner or head admin can drop them from ${dropAll ? "all leagues" : "this league"}.`;
+                  const when = r.createdAt ? fmtInstant(r.createdAt) : "";
                   return `<div class="border-b border-white/10 py-3 text-sm">
-                    <div class="font-semibold">${esc(r.playerName)} · ${join ? `join ${esc(r.regionalName)}` : `withdraw from ${esc(r.leagueTitle || "all leagues")}`}${r.playerAvg ? ` · 3DA ${esc(r.playerAvg)}` : ""}</div>
+                    <div class="font-semibold">${esc(r.playerName)}${r.playerEmail ? ` · ${esc(r.playerEmail)}` : ""}</div>
+                    <div class="mt-1">${phrase}${r.playerAvg ? ` · 3DA ${esc(r.playerAvg)}` : ""}${when ? ` · ${esc(when)}` : ""}</div>
                     ${r.note ? `<p class="mt-1 text-muted">${esc(r.note)}</p>` : ""}
                     <div class="mt-2 flex flex-wrap gap-2">
                       ${
                         join
                           ? `<p class="text-xs text-muted">Place them in ${esc(r.regionalName)} with Place a player. This row clears when they are placed.</p>`
                           : d.canOverride
-                            ? `<form data-form="LEAGUERESOLVE"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="action" value="done"><button class="btn-gold">${dropAll ? "DROP FROM ALL LEAGUES" : "DROP FROM LEAGUE"}</button></form>`
-                            : `<p class="text-xs text-muted">An owner or head admin can drop them from ${dropAll ? "all leagues" : "this league"}.</p>`
+                            ? `<form data-form="LEAGUERESOLVE"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="action" value="done"><button class="btn-gold">${doneLabel}</button></form>`
+                            : `<p class="text-xs text-muted">${waiting}</p>`
                       }
                       ${
                         d.canOverride
@@ -2338,19 +3545,37 @@ async function pageAdmin() {
                   </div>`;
                 })
                 .join("")}</div>`
-            : `<p class="mt-3 text-muted">None yet.</p>`
+            : `<p class="mt-3 text-muted">None waiting. When a player asks to withdraw or join the injured list, their name and email show up here.</p>`
         }`, "mt-6")}
       ${panel(`<h2 class="text-lg font-bold">Place a player</h2>
-        <p class="mt-1 text-sm text-muted">Place players in the International League. Regional leagues are coming soon.</p>
-        <form class="mt-3 grid gap-3 md:grid-cols-3" data-form="PLACE">
-          <select name="userId" required><option value="">Player</option>${everyone.map(playerOption).join("")}</select>
+        <p class="mt-1 text-sm text-muted">Only players who are not in a division yet appear here, each once, with their 3DA. Place them in the International League. Injured players are the shaded * rows on the division table. The number below is how many spots still need to be filled. If that division has a spot to fill, this player takes over that spot from week 1. They inherit the wins and losses already on it, including a 5–0 that was added when the next week was released, so games played and wins and losses stay level. A bye that has not been awarded yet becomes their match to play. Average, 180s, and checkout do not move with them. The opponent keeps every stat from a match unless they are replaced too.</p>
+        ${
+          spotCards.length
+            ? `<div class="spot-board">${spotCards
+                .map(
+                  (row) => `<div class="spot-box${row.openSpots ? " has-open" : ""}">
+                    <div class="spot-box-name">${esc(row.shortLabel)}</div>
+                    <div class="spot-box-count">${row.openSpots}</div>
+                    <div class="spot-box-label">${esc(openSpotLabel(row.openSpots))}</div>
+                    <div class="spot-box-meta">${row.filled} filled${row.injured ? ` · ${row.injured} injured` : ""}</div>
+                  </div>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        ${
+          placeChoices.length
+            ? `<form class="mt-3 grid gap-3 md:grid-cols-3" data-form="PLACE">
+          <select name="userId" required><option value="">Player</option>${placeChoices.map(placePlayerOption).join("")}</select>
           <select name="leagueId" required><option value="">League</option>${leagueOptions}</select>
           <button class="btn-gold">PLACE</button>
-        </form>`, "mt-4")}
+        </form>`
+            : `<p class="mt-3 text-sm text-muted">Every registered player is already in a division.</p>`
+        }`, "mt-4")}
       ${panel(`<h2 class="text-lg font-bold">Fixtures</h2>
         <p class="mt-1 text-sm text-muted">${
           (state.fixtureBuilder?.mode || "season") === "individual"
-            ? "Create one match between two players already placed in the chosen division."
+            ? "Create one match between two players already placed in the chosen division. Choose Bye on one side to give a player that week off."
             : "Builds a round-robin so every player in the division meets every other player. Odd numbers get a bye that week. Weeks are seven days apart. Players only see each week from 12:00am GMT on that week's Sunday. Existing pairings for that season are skipped unless you replace unplayed matches."
         }</p>
         ${(() => {
@@ -2358,9 +3583,15 @@ async function pageAdmin() {
           const mode = fb.mode === "individual" ? "individual" : "season";
           const leagueId = String(fb.leagueId || "");
           const today = new Date().toISOString().slice(0, 10);
-          const divisionPlayers = leagueId ? everyone.filter((p) => userLeagueIds(p).includes(Number(leagueId))) : [];
+          const divisionPlayers = leagueId
+            ? everyone.filter((p) => userLeagueIds(p).includes(Number(leagueId)) && !isInjuredIn(p, leagueId))
+            : [];
+          const sittingOut = leagueId ? everyone.filter((p) => isInjuredIn(p, leagueId)) : [];
+          const sittingNote = sittingOut.length
+            ? `<p class="text-sm text-muted md:col-span-2">Injured list, kept in the division and left out of new fixtures: ${sittingOut.map((p) => esc(p.nickname || p.name)).join(", ")}.</p>`
+            : "";
           const pick = (p, selectedId) => playerOption(p).replace("<option ", `<option ${String(p.id) === String(selectedId) ? "selected " : ""}`);
-          const leagueSelect = `<select name="leagueId" data-act="fixture-league" required><option value="">Division</option>${d.leagues
+          const leagueSelect = `<select name="leagueId" data-act="fixture-league" required><option value="">Division</option>${deskLeagues
             .map((l) => `<option value="${l.id}"${String(l.id) === leagueId ? " selected" : ""}>${esc(l.title || l.name)}</option>`)
             .join("")}</select>`;
           const modeSelect = `<select name="mode" data-act="fixture-mode" required>
@@ -2376,14 +3607,16 @@ async function pageAdmin() {
               <label class="check-row"><input type="checkbox" name="replaceScheduled" value="1"${fb.replaceScheduled ? " checked" : ""}> Replace unplayed fixtures this season</label>
             `;
           } else if (leagueId) {
+            const byeOption = (selectedId) => `<option value="bye"${String(selectedId) === "bye" ? " selected" : ""}>Bye</option>`;
             extra = `
-              <select name="homeId" required><option value="">Home player</option>${divisionPlayers.map((p) => pick(p, fb.homeId)).join("")}</select>
-              <select name="awayId" required><option value="">Away player</option>${divisionPlayers.map((p) => pick(p, fb.awayId)).join("")}</select>
+              <select name="homeId" required><option value="">Home player</option>${byeOption(fb.homeId)}${divisionPlayers.map((p) => pick(p, fb.homeId)).join("")}</select>
+              <select name="awayId" required><option value="">Away player</option>${byeOption(fb.awayId)}${divisionPlayers.map((p) => pick(p, fb.awayId)).join("")}</select>
               <input name="week" value="${esc(fb.week || "1")}" placeholder="Week">
               <input name="date" type="date" value="${esc(fb.date || "")}">
               <input name="season" type="hidden" value="${esc(fb.season || "1")}">
-              <label class="check-row md:col-span-2"><input type="checkbox" name="skipVisitorAccept" value="1"${fb.skipVisitorAccept ? " checked" : ""}> Skip visitor accept for this match only (screenshots can go in without ACCEPT TIME)</label>
-              ${divisionPlayers.length < 2 ? `<p class="text-sm text-muted md:col-span-2">Place at least two players in this division first.</p>` : ""}
+              <label class="check-row md:col-span-2"><input type="checkbox" name="skipVisitorAccept" value="1"${fb.skipVisitorAccept ? " checked" : ""}> Skip visitor accept for this match only (the result can be submitted without ACCEPT TIME)</label>
+              <p class="text-sm text-muted md:col-span-2">Choose Bye on one side to give that player a week off.</p>
+              ${divisionPlayers.length < 1 ? `<p class="text-sm text-muted md:col-span-2">Place at least one player in this division first.</p>` : ""}
             `;
           } else {
             extra = `<p class="text-sm text-muted md:col-span-2">Choose a division to pick the two players.</p>`;
@@ -2392,45 +3625,18 @@ async function pageAdmin() {
             ${modeSelect}
             ${leagueSelect}
             ${extra}
-            <button class="btn-gold md:col-span-2"${mode === "individual" && (!leagueId || divisionPlayers.length < 2) ? " disabled" : ""}>${mode === "individual" ? "ADD FIXTURE" : "GENERATE FIXTURES"}</button>
+            ${sittingNote}
+            <button class="btn-gold md:col-span-2"${mode === "individual" && (!leagueId || divisionPlayers.length < 1) ? " disabled" : ""}>${mode === "individual" ? "ADD FIXTURE" : "GENERATE FIXTURES"}</button>
           </form>`;
         })()}`, "mt-4")}
+      ${panel(fixtureNoticesDesk(d), "mt-4")}
       ${panel(`<h2 class="text-lg font-bold">Email notifications</h2>
-        <p class="mt-1 text-sm text-muted">Players are emailed when they’re first scheduled, when a match falls within the next week, and ~30 minutes before an agreed kickoff (each in their own local time). Send yourself a test to confirm delivery is configured on the server.</p>
-        <form class="mt-3" data-form="TESTEMAIL"><button class="btn-gold">SEND ME A TEST EMAIL</button></form>`, "mt-4")}
-      ${
-        d.isOwner
-          ? panel(`<h2 class="text-lg font-bold">Manage fixtures</h2>
-        <p class="mt-1 text-sm text-muted">Delete a single match, or clear a whole league (optionally one season). Only one season of fixtures per league is allowed, so clear the current set before generating a new season.</p>
-        <form class="mt-3 grid gap-3 md:grid-cols-3" data-form="CLEARLEAGUE">
-          <select name="leagueId" required><option value="">League</option>${allLeagueOptions}</select>
-          <input name="season" type="number" min="1" placeholder="Season (blank = all)">
-          <button class="btn-ghost">CLEAR FIXTURES</button>
-        </form>
-        <div class="mt-4 space-y-2">${
-          d.fixtures.length
-            ? d.fixtures
-                .slice()
-                .sort((a, b) => Number(a.season || 1) - Number(b.season || 1) || Number(a.week || 0) - Number(b.week || 0))
-                .map(
-                  (f) =>
-                    `<div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 py-2 text-sm">
-                      <span>${esc(f.leagueName || "")} · S${esc(f.season || 1)} W${esc(f.week)} · ${esc(f.homeName)} vs ${esc(f.awayName)} · ${f.status === "played" ? `${esc(f.homeLegs)}–${esc(f.awayLegs)}` : esc(f.scheduleStatus || "scheduled")}${f.scheduleAcceptRequired === false ? " · skip accept" : ""}${f.released === false ? " · unreleased" : ""}</span>
-                      <div class="flex flex-wrap gap-2">
-                        ${
-                          f.status !== "played"
-                            ? `<form data-form="SKIPACCEPT" data-id="${f.id}"><input type="hidden" name="skipVisitorAccept" value="${f.scheduleAcceptRequired === false ? "0" : "1"}"><button class="btn-ghost">${f.scheduleAcceptRequired === false ? "REQUIRE ACCEPT" : "SKIP ACCEPT (THIS MATCH)"}</button></form>`
-                            : ""
-                        }
-                        <form data-form="DELETEFIXTURE" data-id="${f.id}"><button class="btn-ghost">DELETE</button></form>
-                      </div>
-                    </div>`
-                )
-                .join("")
-            : `<p class="text-sm text-muted">No fixtures yet.</p>`
-        }</div>`, "mt-4")
-          : ""
-      }
+        <p class="mt-1 text-sm text-muted">Players can get an email, a text, or a lock-screen alert when they’re first scheduled, when a match falls within the next week, when their opponent messages them in an arrange chat, when they need to confirm submitted stats or resubmit stats that were incorrect, and about 30 minutes before an agreed kickoff (each in their own local time). Email uses the existing mail setup. Texts need a verified phone number. Lock-screen alerts need the player to tap Enable alerts on this phone. On iPhone they add the site to the Home Screen first. Send yourself a test for each channel.</p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <form data-form="TESTEMAIL"><button class="btn-gold">SEND ME A TEST EMAIL</button></form>
+          <form data-form="TESTSMS"><button class="btn-gold">SEND ME A TEST TEXT</button></form>
+          <form data-form="TESTPUSH"><button class="btn-gold">SEND A TEST ALERT TO THIS PHONE</button></form>
+        </div>`, "mt-4")}
       ${
         d.canOverride
           ? `${
@@ -2449,57 +3655,945 @@ async function pageAdmin() {
           <button class="btn-gold">ADD PLAYER</button>
         </form>
         <h3 class="mt-6 text-sm font-bold tracking-widest gold">REMOVE FROM LEAGUE</h3>
-        <p class="mt-1 text-xs text-muted">Choose one league, or keep “All of their leagues” to unplace them from every regional they play in.</p>
+        <p class="mt-1 text-xs text-muted">Choose one league, or keep “All of their leagues” to unplace them from every division. Unplayed matches become byes for the opponent until another player is placed in that division. A bye becomes a 5–0 win when the next week is released. The player who fills the spot inherits that result, and every other win and loss on the spot back to week 1. A bye that is still open becomes their match. Played results stay on the record until that spot is filled.</p>
         <form class="mt-3 grid gap-3 md:grid-cols-3" data-form="UNPLACE">
           <select name="userId" required><option value="">Player</option>${everyone.filter((p) => userLeagueIds(p).length).map(playerOption).join("")}</select>
           <select name="leagueId"><option value="">All of their leagues</option>${allLeagueOptions}</select>
           <button class="btn-ghost">UNPLACE</button>
         </form>
+        <h3 class="mt-6 text-sm font-bold tracking-widest gold">INJURED LIST</h3>
+        <p class="mt-1 text-xs text-muted">They stay in the division. This opens a vacancy for their fixtures, the same as an open spot in Place a player. Return them before that vacancy is filled to put them back on those fixtures. A bye becomes a 5–0 for the opponent when the next week is released. Returning the player before the spot is filled puts that match back for them to play. Filling the spot gives the new player the wins and losses already on it, back to week 1.</p>
+        <form class="mt-3 grid gap-3 md:grid-cols-3" data-form="INJURE">
+          <select name="userId" required><option value="">Player</option>${everyone.filter((p) => userLeagueIds(p).length).map(playerOption).join("")}</select>
+          <select name="leagueId"><option value="">All of their leagues</option>${allLeagueOptions}</select>
+          <button class="btn-gold">PLACE ON INJURED LIST</button>
+        </form>
+        ${
+          everyone.some((p) => (p.injuredLeagueIds || []).length)
+            ? `<div class="mt-3 space-y-2">${everyone
+                .filter((p) => (p.injuredLeagueIds || []).length)
+                .map(
+                  (p) => `<div class="split-row border-b border-white/10 py-2 text-sm">
+                    <span class="min-w-0">${esc(p.nickname || p.name)} · ${esc((p.injuredLeagues || []).map((l) => l.title).join(" · ") || "Injured")}</span>
+                    <form data-form="CLEARINJURY"><input type="hidden" name="userId" value="${p.id}"><button class="btn-ghost">RETURN</button></form>
+                  </div>`
+                )
+                .join("")}</div>`
+            : `<p class="mt-3 text-sm text-muted">No one is on the injured list.</p>`
+        }
         <h3 class="mt-6 text-sm font-bold tracking-widest gold">DELETE PLAYER</h3>
-        <p class="mt-1 text-xs text-muted">Deletes the account and their fixtures. Owners cannot be deleted here.</p>
+        <p class="mt-1 text-xs text-muted">Deletes the account. Unplayed matches become byes for the opponent until another player is placed in that division. A bye becomes a 5–0 win when the next week is released. The player who fills the spot inherits that result, and every other win and loss on the spot back to week 1. A bye that is still open becomes their match. Played results stay on the record until that spot is filled. Owners cannot be deleted here.</p>
         <form class="mt-3 grid gap-3 md:grid-cols-2" data-form="DELETEPLAYER">
           <select name="userId" required><option value="">Player</option>${everyone.filter((p) => !hasRole(p, "owner")).map(playerOption).join("")}</select>
           <button class="btn-ghost">DELETE</button>
         </form>`, "mt-4")
                 : ""
             }
-        ${panel(`<h2 class="text-lg font-bold">${d.isOwner ? "Overwrite match stats" : "Override another admin"}</h2>
-        <p class="mt-1 text-sm text-muted">${d.isOwner ? "Enter or correct official stats. Tables update as soon as you save. Owners can do this without a screenshot." : "Head Admins can correct or clear a result another admin already confirmed. Tables update as soon as you save."}</p>
-        ${statsDesk(d.fixtures, state.selectedResultId, {
-          formKind: "OVERRIDE",
-          buttonLabel: "SAVE STATS",
-          emptyText: "No fixtures yet. Create one above.",
-          actions: (f) => `<div class="mt-2 flex gap-2">
-            <form data-form="CLEARRESULT" data-id="${f.id}"><button class="btn-ghost">CLEAR RESULT</button></form>
-            ${d.isOwner ? `<form data-form="DELETEFIXTURE" data-id="${f.id}"><button class="btn-ghost">DELETE MATCH</button></form>` : ""}
-          </div>`,
-        })}`, "mt-4")}`
+      ${d.isOwner ? panel(manageFixturesDesk(d, allLeagueOptions), "mt-4") : ""}
+        ${panel(overwriteStatsDesk(d), "mt-4")}`
           : ""
       }
-      ${panel(
-        `<h2 class="text-lg font-bold">Post announcement</h2>
-        <p class="mt-1 text-sm text-muted">Owners, Head Admins, and Division Admins can publish. Only owners and Head Admins can delete. Use the buttons to center, indent, add paragraphs, or drop in emojis.</p>
-        <form class="mt-3 space-y-3" data-form="NEWS">
-          <input name="title" placeholder="Title" required>
-          ${newsComposeTools()}
-          <textarea name="body" rows="8" class="news-body-input" placeholder="Write the announcement…" required></textarea>
-          <div class="news-preview-wrap">
-            <p class="news-preview-label">Preview</p>
-            <div class="news-body news-preview" data-news-preview><p class="text-muted">Your formatted announcement will appear here.</p></div>
-          </div>
-          <button class="btn-gold">PUBLISH</button>
-        </form>
-        ${
-          d.isOwner || d.isHeadAdmin
-            ? `<div class="mt-6 space-y-3"><h3 class="text-sm font-bold tracking-widest uppercase text-muted">Published</h3>${
-                (state.announcements || []).length
-                  ? (state.announcements || []).map((item) => newsCard(item, { canDelete: true, compact: true })).join("")
-                  : `<p class="text-sm text-muted">No announcements yet.</p>`
-              }</div>`
-            : ""
-        }`,
-        "mt-4"
-      )}
+    </div>`,
+    { arena: true }
+  );
+}
+
+function pageFlash() {
+  return `${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="mt-3 gold">${esc(state.notice)}</p>` : ""}`;
+}
+function tournamentFormatLabel(t) {
+  const split = t?.avgSplit ?? 50;
+  if (t?.format === "doubles" && t?.partnerMode === "choose") return "Doubles · choose your partner";
+  if (t?.format === "doubles" && t?.partnerMode === "even") return "Doubles · even teams";
+  if (t?.format === "doubles") return `Doubles · random ${split}+ with ${split}-`;
+  if (t?.nameWheel === true) return "Singles · Luck of the Draw";
+  return "Singles";
+}
+function tournamentStatusLabel(status) {
+  if (status === "brackets") return "Bracket live";
+  if (status === "complete") return "Complete";
+  return "Signup open";
+}
+function tournamentWhen(iso) {
+  if (!iso) return "Date to be announced";
+  return `${fmtInstant(iso)} ${tzAbbr(iso, BROWSER_TZ)}`.trim();
+}
+function tournamentMeta(t) {
+  const bits = [tournamentFormatLabel(t), tournamentWhen(t.startsAt)];
+  if (t.entryLabel && t.entryLabel !== "All players") bits.push(t.entryLabel);
+  if (t.poolMode === "avg") bits.push(`Pools split at ${t.avgSplit ?? 50}`);
+  if (t.poolMode === "division") bits.push("Division pools");
+  if (t.bestOf) bits.push(`Best of ${t.bestOf}`);
+  bits.push(t.capacity ? `${t.entryCount} / ${t.capacity} players` : `${t.entryCount} signed up`);
+  if (t.joined) bits.push("You're in");
+  if (t.championName) bits.push(`Winner: ${t.championName}`);
+  return bits;
+}
+function tournamentLimitSentence(t) {
+  if (!t?.leagueIds?.length) return "";
+  const who = String(t.entryLabel || "selected divisions").replace(/ only$/, "");
+  return ` Only ${who} can enter.`;
+}
+function tournamentPoolSentence(t) {
+  if (t?.poolMode === "avg") {
+    const split = t.avgSplit ?? 50;
+    return ` Players at or above ${split} are one pool and everyone else is the other. Each pool has its own bracket. Staff can move players between the pools before a result is saved.`;
+  }
+  if (t?.poolMode === "division") return " Each division pool has its own bracket.";
+  return "";
+}
+function tournamentRules(t) {
+  const extra = `${tournamentPoolSentence(t)}${tournamentLimitSentence(t)}`;
+  if (t.format !== "doubles" && t.nameWheel === true) {
+    return `Singles, Luck of the Draw. Every signed-up name goes on the wheel, and the bracket is drawn at random instead of seeded by average.${extra}`;
+  }
+  if (t.format === "doubles" && t.partnerMode === "choose") {
+    return `Doubles. Sign up, then ask another signed-up player to be your partner. They have to accept. Staff can fill a blank seat for anyone still without a partner. The bracket uses complete teams and is seeded by the team's average.${extra}`;
+  }
+  if (t.format === "doubles" && t.partnerMode === "even") {
+    return `Doubles. Teams pair the highest average with the lowest so the team averages stay as close as possible. If a group has an odd number of players, the middle average sits out. Staff can move players before a result is saved. Your average is saved when you sign up.${extra}`;
+  }
+  if (t.format === "doubles") {
+    const split = t.avgSplit ?? 50;
+    const wheel =
+      t.nameWheel === false
+        ? ""
+        : t.poolMode === "division"
+          ? " Each division pool has its own wheels, one for each side of the cutoff. The pools are spun in order, and each pair is one player from each of that pool's wheels."
+          : " Each side of the cutoff has its own name wheel. The wheels spin in order, one player from each side, to draw the partners.";
+    return `Doubles. When the bracket is generated, each pair is one player with an average of ${split} or higher and one player under ${split}, drawn at random. A ${split} average counts as ${split}+. If one side has more players, the extras are left out. Staff can move players between the + avg and − avg pools before the name draw so the two sides match. Your average is saved when you sign up.${wheel}${extra}`;
+  }
+  return `Singles, single elimination, seeded by average with the highest first. If the field is not a power of two, the top seeds get a bye. Your average is saved when you sign up.${extra}`;
+}
+function bandPill(player) {
+  if (!player?.band) return "";
+  const cls = player.band === "high" ? "band-high" : "band-low";
+  const label = player.bandLabel || (player.band === "high" ? "50+" : "50-");
+  return `<span class="${cls}">${esc(label)}</span>`;
+}
+function multilineText(s) {
+  return esc(s).replaceAll("\n", "<br>");
+}
+function tournamentCard(t) {
+  return `<a href="/tournaments/${t.id}" class="glass block rounded-xl p-5 hover:border-primary">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <h2 class="text-lg font-bold">${esc(t.title)}</h2>
+      <span class="text-xs font-bold tracking-widest gold">${esc(tournamentStatusLabel(t.status))}</span>
+    </div>
+    <p class="mt-2 text-sm text-muted">${tournamentMeta(t).map((bit) => esc(bit)).join(" · ")}</p>
+  </a>`;
+}
+function divisionChecks(leagues, attr, checked) {
+  if (!leagues.length) return `<p class="text-sm text-muted">No division is assigned to you yet.</p>`;
+  return leagues
+    .map(
+      (league) =>
+        `<label class="check-row"><input type="checkbox" ${attr} value="${league.id}"${checked ? " checked" : ""}> ${esc(league.name)}</label>`
+    )
+    .join("");
+}
+function poolBlock(name, leagues) {
+  return `<div data-pool class="space-y-2 rounded-lg border border-white/10 p-3">
+    <input data-pool-name value="${esc(name)}" maxlength="60" aria-label="${esc(name)} name">
+    <div class="space-y-1">${divisionChecks(leagues, "data-pool-league", false)}</div>
+    <button class="btn-ghost" type="button" data-act="remove-pool">REMOVE POOL</button>
+  </div>`;
+}
+function tournamentPostForm(ctx) {
+  const leagues = ctx?.manageLeagues || [];
+  const canOpen = Boolean(ctx?.canPostOpen);
+  const audience = canOpen
+    ? `<div class="space-y-2">
+        <p class="text-xs font-bold tracking-widest text-muted">WHO CAN ENTER</p>
+        <label class="check-row"><input type="radio" name="audience" value="open" checked> All players</label>
+        <label class="check-row"><input type="radio" name="audience" value="division"> Selected divisions only</label>
+        <div data-audience-divisions class="hidden space-y-1">${divisionChecks(leagues, "data-audience-league", false)}</div>
+      </div>`
+    : `<div data-audience-divisions class="space-y-1">
+        <p class="text-xs font-bold tracking-widest text-muted">YOUR DIVISION</p>
+        <p class="text-sm text-muted">This tournament is only for players in the divisions you admin.</p>
+        ${divisionChecks(leagues, "data-audience-league", true)}
+      </div>`;
+  return panel(
+    `<h2 class="text-lg font-bold">Post a tournament</h2>
+    <p class="mt-1 text-sm text-muted">Players see this on the Tournaments tab and can sign up until you generate the bracket.</p>
+    <form class="mt-4 space-y-3" data-form="POSTTOURNAMENT" data-can-post-open="${canOpen ? "1" : "0"}">
+      <input name="title" maxlength="80" placeholder="Title" required aria-label="Title">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="block text-xs font-bold tracking-widest text-muted">FORMAT
+          <select name="format" aria-label="Format" class="mt-1 w-full">
+            <option value="singles">Singles</option>
+            <option value="doubles">Doubles (2v2)</option>
+          </select>
+        </label>
+        <label class="block text-xs font-bold tracking-widest text-muted" data-partner-wrap>DOUBLES PARTNERS
+          <select name="partnerMode" aria-label="Doubles partners" class="mt-1 w-full">
+            <option value="even">Even teams: highest average with lowest</option>
+            <option value="random" selected>Random: one side of the cutoff with the other</option>
+            <option value="choose">Players choose their partner</option>
+          </select>
+        </label>
+      </div>
+      <label class="block text-xs font-bold tracking-widest text-muted">FIELD
+        <select name="poolMode" aria-label="Field pools" class="mt-1 w-full">
+          <option value="none">One field</option>
+          <option value="avg">Split into + and − average pools</option>
+          <option value="division">Split by division</option>
+        </select>
+      </label>
+      <div data-split-wrap class="hidden">
+        <label class="block text-xs font-bold tracking-widest text-muted">AVERAGE CUTOFF
+          <input name="avgSplit" inputmode="decimal" value="50" aria-label="Average cutoff" class="mt-1">
+        </label>
+        <p class="mt-1 text-xs text-muted" data-split-help>Random doubles pairs one player at or above this average with one player below it.</p>
+      </div>
+      ${audience}
+      <div data-pool-builder class="hidden space-y-3">
+        <p class="text-sm text-muted">Put divisions into pools. Division 1 and 2 can be one pool, and divisions 3, 4, and 5 another. A division can only sit in one pool. Each pool gets its own bracket.</p>
+        <div data-pool-builder-list class="space-y-3">
+          ${poolBlock("Pool 1", leagues)}
+          ${poolBlock("Pool 2", leagues)}
+        </div>
+        <button class="btn-ghost" type="button" data-act="add-pool">ADD POOL</button>
+      </div>
+      <input name="startsAt" type="datetime-local" required aria-label="Start date and time">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <input name="capacity" inputmode="numeric" placeholder="Player limit (optional)" aria-label="Player limit">
+        <input name="bestOf" inputmode="numeric" placeholder="Best of (optional)" aria-label="Best of">
+      </div>
+      <div data-wheel-wrap>
+        <label class="check-row"><input type="checkbox" name="nameWheel"> Name wheel</label>
+        <p class="mt-1 text-xs text-muted" data-wheel-help>Turn this on for an open-average Luck of the Draw. A singles bracket is drawn at random instead of seeded by average.</p>
+      </div>
+      <textarea name="description" rows="4" placeholder="Where to meet, format notes, anything players should know" aria-label="Description"></textarea>
+      <button class="btn-gold" type="submit">POST TOURNAMENT</button>
+    </form>`,
+    "mt-6"
+  );
+}
+function syncTournamentForm(form) {
+  if (!form) return;
+  const format = form.querySelector('[name="format"]')?.value || "singles";
+  const partner = form.querySelector('[name="partnerMode"]');
+  const pool = form.querySelector('[name="poolMode"]')?.value || "none";
+  const doubles = format === "doubles";
+  form.querySelector("[data-partner-wrap]")?.classList.toggle("hidden", !doubles);
+  const randomOption = partner?.querySelector('option[value="random"]');
+  if (randomOption) randomOption.disabled = pool === "avg";
+  if (pool === "avg" && partner?.value === "random") partner.value = "even";
+  const showSplit = pool === "avg" || (doubles && partner?.value === "random");
+  form.querySelector("[data-split-wrap]")?.classList.toggle("hidden", !showSplit);
+  const splitHelp = form.querySelector("[data-split-help]");
+  if (splitHelp) {
+    splitHelp.textContent =
+      pool === "avg"
+        ? "Players at or above this average are one pool. Everyone else is the other pool. Each pool gets its own bracket."
+        : "Random doubles pairs one player at or above this average with one player below it.";
+  }
+  form.querySelector("[data-pool-builder]")?.classList.toggle("hidden", pool !== "division");
+  const randomDoubles = doubles && (partner?.value || "") === "random";
+  const showWheel = randomDoubles || pool === "none";
+  form.querySelector("[data-wheel-wrap]")?.classList.toggle("hidden", !showWheel);
+  const wheelBox = form.querySelector('[name="nameWheel"]');
+  const wheelMode = showWheel ? (randomDoubles ? "random" : "open") : "off";
+  if (form.dataset.wheelMode !== wheelMode) {
+    form.dataset.wheelMode = wheelMode;
+    if (wheelBox) wheelBox.checked = randomDoubles;
+  }
+  const wheelHelp = form.querySelector("[data-wheel-help]");
+  if (wheelHelp) {
+    wheelHelp.textContent = randomDoubles
+      ? "Each side of the cutoff gets its own wheel. The wheels spin in order, one player from each side, to draw the partners. Division pools each get that pair of wheels, spun one pool at a time."
+      : "Turn this on for an open-average Luck of the Draw. A singles bracket is drawn at random instead of seeded by average. Doubles on one field can use the wheel too.";
+  }
+  const open = form.querySelector('[name="audience"]:checked')?.value === "open";
+  form.querySelector("[data-audience-divisions]")?.classList.toggle("hidden", open);
+  const restrict = !open && form.querySelector("[data-audience-league]");
+  const allowed = new Set([...form.querySelectorAll("[data-audience-league]:checked")].map((el) => el.value));
+  form.querySelectorAll("[data-pool-league]").forEach((box) => {
+    const blocked = Boolean(restrict) && !allowed.has(box.value);
+    box.disabled = blocked;
+    if (blocked) box.checked = false;
+  });
+}
+function tournamentPostPayload(form, fd) {
+  const canOpen = form.dataset.canPostOpen === "1";
+  const audience = canOpen ? form.querySelector('[name="audience"]:checked')?.value || "open" : "division";
+  const leagueIds =
+    audience === "division" ? [...form.querySelectorAll("[data-audience-league]:checked")].map((el) => Number(el.value)) : [];
+  if (audience === "division" && !leagueIds.length) throw new Error("Choose at least one division");
+  const poolMode = fd.poolMode || "none";
+  let pools = [];
+  if (poolMode === "division") {
+    const allowed = new Set(leagueIds);
+    pools = [...form.querySelectorAll("[data-pool]")].map((block) => ({
+      name: block.querySelector("[data-pool-name]")?.value || "",
+      leagueIds: [...block.querySelectorAll("[data-pool-league]:checked")]
+        .map((el) => Number(el.value))
+        .filter((id) => !allowed.size || allowed.has(id)),
+    }));
+  }
+  let partnerMode = fd.format === "doubles" ? fd.partnerMode : undefined;
+  if (poolMode === "avg" && partnerMode === "random") partnerMode = "even";
+  const wheelHidden = form.querySelector("[data-wheel-wrap]")?.classList.contains("hidden");
+  const nameWheel = wheelHidden ? false : Boolean(form.querySelector('[name="nameWheel"]')?.checked);
+  return { ...fd, tz: BROWSER_TZ, partnerMode, poolMode, leagueIds, pools, nameWheel };
+}
+function tournamentActions(t) {
+  if (t.status !== "open") return t.joined ? `<p class="mt-4 text-sm">You're in this tournament.</p>` : "";
+  if (!state.user) return `<p class="mt-4"><a href="/sign-in" class="btn-gold">SIGN IN TO ENTER</a></p>`;
+  if (t.eligible === false) {
+    const who = String(t.entryLabel || "selected divisions").replace(/ only$/, "");
+    return `<p class="mt-4 text-sm text-muted">This tournament is for ${esc(who)} players.</p>`;
+  }
+  if (t.joined) return `<form class="mt-4" data-form="TOURNAMENTWITHDRAW" data-id="${t.id}"><button class="btn-ghost" type="submit">LEAVE TOURNAMENT</button></form>`;
+  if (t.capacity != null && t.entryCount >= t.capacity) return `<p class="mt-4 text-sm text-muted">This tournament is full.</p>`;
+  return `<form class="mt-4" data-form="TOURNAMENTSIGNUP" data-id="${t.id}"><button class="btn-gold" type="submit">SIGN UP</button></form>`;
+}
+function tournamentPartnerPanel(t) {
+  if (t.format !== "doubles" || t.partnerMode !== "choose" || t.status !== "open" || !t.me) return "";
+  const me = t.me;
+  const incoming = (me.incoming || [])
+    .map(
+      (player) => `<div class="mt-3 border-t border-white/10 pt-3">
+      <p class="text-sm">${esc(player.name)} (avg ${esc(player.avg)}, ${esc(player.bandLabel)}) asked to be your partner.</p>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <form data-form="TOURNAMENTACCEPT" data-id="${t.id}"><input type="hidden" name="partnerUserId" value="${player.userId}"><button class="btn-gold" type="submit">ACCEPT</button></form>
+        <form data-form="TOURNAMENTDECLINE" data-id="${t.id}"><input type="hidden" name="partnerUserId" value="${player.userId}"><button class="btn-ghost" type="submit">DECLINE</button></form>
+      </div>
+    </div>`
+    )
+    .join("");
+  let current = "";
+  if (me.confirmedPartnerUserId) {
+    current = `<p class="text-sm">Your partner is <b>${esc(me.partnerName)}</b>.</p>
+      <form class="mt-2" data-form="TOURNAMENTUNPAIR" data-id="${t.id}"><button class="btn-ghost" type="submit">CLEAR PARTNER</button></form>`;
+  } else if (me.partnerRequestUserId) {
+    current = `<p class="text-sm">Waiting for <b>${esc(me.requestedPartnerName)}</b> to accept.</p>
+      <form class="mt-2" data-form="TOURNAMENTUNPAIR" data-id="${t.id}"><button class="btn-ghost" type="submit">CANCEL REQUEST</button></form>`;
+  }
+  let ask = "";
+  if (!me.confirmedPartnerUserId) {
+    const choices = t.partnerChoices || [];
+    ask = choices.length
+      ? `<form class="mt-3 flex flex-wrap items-end gap-2" data-form="TOURNAMENTPARTNER" data-id="${t.id}">
+        <label class="block text-xs font-bold tracking-widest text-muted">PARTNER
+          <select name="partnerUserId" class="mt-1" aria-label="Partner" required>
+            ${choices
+              .map(
+                (player) =>
+                  `<option value="${player.userId}"${Number(player.userId) === Number(me.partnerRequestUserId) ? " selected" : ""}>${esc(player.name)} · avg ${esc(player.avg)} · ${esc(player.bandLabel)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+        <button class="btn-gold" type="submit">${me.partnerRequestUserId ? "CHANGE REQUEST" : "ASK TO PARTNER"}</button>
+      </form>`
+      : `<p class="mt-2 text-sm text-muted">When someone else signs up, you can ask them to partner.</p>`;
+  }
+  return panel(
+    `<h2 class="text-lg font-bold">Your partner</h2>
+    <p class="mt-1 text-sm text-muted">You each sign up on your own. A pair counts only after the other player accepts.</p>
+    <div class="mt-3">${current}${incoming}${ask}</div>`,
+    "mt-6"
+  );
+}
+function teamPlayersFrom(form) {
+  const node = form?.querySelector("[data-team-players]");
+  if (!node) return [];
+  const raw = node.tagName === "TEXTAREA" ? node.value : node.textContent;
+  try {
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+function teamOptionList(players, selected) {
+  const opts = (players || []).map((player) => {
+    const bits = [player.name, `avg ${player.avg}`];
+    if (player.divisionLabel && player.divisionLabel !== "No division") bits.push(player.divisionLabel);
+    if (player.poolName && player.poolId && player.poolId !== "all") bits.push(player.poolName);
+    const picked = Number(selected) === Number(player.userId) ? " selected" : "";
+    return `<option value="${player.userId}" data-pool="${esc(player.poolId || "all")}"${picked}>${esc(bits.join(" · "))}</option>`;
+  });
+  return `<option value="">Blank seat</option>${opts.join("")}`;
+}
+function syncTeamForm(form) {
+  if (!form) return;
+  const selects = [...form.querySelectorAll("[data-team-slot]")];
+  for (const card of form.querySelectorAll("[data-team-card]")) {
+    const slots = [...card.querySelectorAll("[data-team-slot]")];
+    const pools = slots
+      .map((select) => [...select.options].find((opt) => opt.value && opt.value === select.value)?.dataset.pool)
+      .filter(Boolean);
+    const pool = pools.find((id) => id && id !== "all") || "";
+    if (pool) {
+      for (const select of slots) {
+        if (!select.value) continue;
+        const option = [...select.options].find((opt) => opt.value === select.value);
+        if (option?.dataset.pool && option.dataset.pool !== pool) select.value = "";
+      }
+    }
+  }
+  const chosen = new Map();
+  for (const select of selects) {
+    if (select.value) chosen.set(select.value, select);
+  }
+  for (const card of form.querySelectorAll("[data-team-card]")) {
+    const slots = [...card.querySelectorAll("[data-team-slot]")];
+    const pool =
+      slots
+        .map((select) => [...select.options].find((opt) => opt.value && opt.value === select.value)?.dataset.pool)
+        .find((id) => id && id !== "all") || "";
+    for (const select of slots) {
+      for (const opt of select.options) {
+        if (!opt.value) {
+          opt.hidden = false;
+          opt.disabled = false;
+          continue;
+        }
+        const owner = chosen.get(opt.value);
+        const taken = Boolean(owner && owner !== select);
+        const wrongPool = Boolean(pool && opt.dataset.pool && opt.dataset.pool !== pool);
+        opt.hidden = taken || wrongPool;
+        opt.disabled = taken || wrongPool;
+      }
+    }
+    const filled = slots.filter((select) => select.value).length;
+    const label = card.querySelector("p");
+    if (label) label.textContent = filled === 2 ? "TEAM" : filled === 0 ? "BLANK TEAM" : "BLANK SEAT";
+  }
+}
+function addTeamCard(form) {
+  const board = form?.querySelector("[data-team-cards]");
+  if (!board) return;
+  board.querySelector("[data-team-empty]")?.remove();
+  const card = document.createElement("div");
+  card.className = "team-card";
+  card.setAttribute("data-team-card", "");
+  const options = teamOptionList(teamPlayersFrom(form), "");
+  card.innerHTML = `<p class="text-xs font-bold tracking-widest text-muted">BLANK TEAM</p>
+    <select data-team-slot aria-label="Player 1">${options}</select>
+    <select data-team-slot aria-label="Player 2">${options}</select>
+    <button class="btn-ghost" type="button" data-act="remove-team-card">REMOVE CARD</button>`;
+  board.appendChild(card);
+  syncTeamForm(form);
+}
+function tournamentTeamEditor(t) {
+  if (!t.canManage || t.format !== "doubles" || t.status === "complete" || t.teamsLocked) return "";
+  const players = t.teamPlayers || [];
+  const hasBracket = Boolean(t.bracket) || (t.draws || []).length > 0;
+  const intro = hasBracket
+    ? "The bracket is live. Change who is on a team and save, and the bracket is drawn again from these cards. Seeds follow the new team averages, so a place you already switched on the bracket is replaced. To keep the pairs and only trade places, use Switch teams on the bracket. This stops once a result is saved."
+    : t.partnerMode === "choose"
+      ? "Confirmed partners are filled in. A player without a partner stays on a card with a blank seat. Choose a player for that seat, then save."
+      : t.partnerMode === "random"
+        ? t.nameWheel !== false
+          ? "Draw partners to spin each side's wheel in order. Each pair is one player from each side of the cutoff. Move anyone you want, then generate the bracket."
+          : "Random partners are paired when you generate the bracket, one from each side of the cutoff. You can still fill the cards yourself before that."
+        : t.nameWheel !== false
+          ? "Make even teams to spin the wheel. It lands on each player, pairing the highest average with the lowest. Move anyone you want, then generate the bracket."
+          : "Make even teams to pair the highest average with the lowest. Move anyone you want, then generate the bracket.";
+  const cards = (t.teamCards || [])
+    .map((card) => {
+      const ids = card.playerIds || [];
+      const openSeat = !ids[0] || !ids[1];
+      return `<div class="team-card" data-team-card>
+      <p class="text-xs font-bold tracking-widest text-muted">${openSeat ? "BLANK SEAT" : "TEAM"}</p>
+      <select data-team-slot aria-label="Player 1">${teamOptionList(players, ids[0])}</select>
+      <select data-team-slot aria-label="Player 2">${teamOptionList(players, ids[1])}</select>
+      <button class="btn-ghost" type="button" data-act="remove-team-card">REMOVE CARD</button>
+    </div>`;
+    })
+    .join("");
+  return panel(
+    `<h2 class="text-lg font-bold">Teams</h2>
+    <p class="mt-1 text-sm text-muted">${esc(intro)}</p>
+    ${
+      hasBracket
+        ? `<p class="mt-2 text-sm gold">Saving these cards updates the live bracket.</p>`
+        : t.teamEdits
+          ? `<p class="mt-2 text-sm gold">These team edits are saved. Generating the bracket uses these cards.</p>`
+          : ""
+    }
+    <form class="mt-4 space-y-3" data-form="TOURNAMENTTEAMS" data-id="${t.id}">
+      <textarea hidden data-team-players>${esc(JSON.stringify(players || []))}</textarea>
+      <div class="team-board" data-team-cards>${cards || `<p class="text-sm text-muted" data-team-empty>No team cards yet. Add a blank team or make even teams.</p>`}</div>
+      <div class="flex flex-wrap gap-2">
+        <button class="btn-ghost" type="button" data-act="add-team-card">ADD BLANK TEAM</button>
+        <button class="btn-gold" type="submit">${hasBracket ? "SAVE TEAMS AND UPDATE BRACKET" : "SAVE TEAMS"}</button>
+      </div>
+    </form>
+    <div class="mt-3 flex flex-wrap gap-2">
+      ${t.partnerMode === "random" && t.nameWheel !== false ? `<form data-form="TOURNAMENTDRAW" data-id="${t.id}"><button class="btn-gold" type="submit">DRAW ON THE WHEEL</button></form>` : ""}
+      <form data-form="TOURNAMENTBALANCE" data-id="${t.id}"><button class="btn-gold" type="submit">MAKE EVEN TEAMS</button></form>
+      ${t.teamEdits && t.status === "open" ? `<form data-form="TOURNAMENTTEAMSCLEAR" data-id="${t.id}"><button class="btn-ghost" type="submit">CLEAR TEAM EDITS</button></form>` : ""}
+    </div>`,
+    "mt-6"
+  );
+}
+function thirdPlaceOption(player, selected) {
+  const nick = player.nickname ? ` (${player.nickname})` : "";
+  const picked = Number(selected) === Number(player.userId) ? " selected" : "";
+  return `<option value="${player.userId}"${picked}>${esc(player.name)}${esc(nick)}</option>`;
+}
+function tournamentThirdPlaceForm(t) {
+  if (!t.canManage) return "";
+  const choices = t.thirdPlaceChoices || [];
+  const saved = t.thirdPlace || null;
+  const savedIds = saved?.playerIds || [];
+  const pools = t.thirdPlacePools || [];
+  const intro =
+    "No third-place match is required. Choose the two players who finished 3rd together. Both names share the one 3rd step on the home winners podium for 48 hours after the tournament is completed. This is not 3rd and 4th.";
+  if (choices.length < 2) {
+    return `<div class="mt-5 border-t border-white/10 pt-4">
+      <h3 class="text-base font-bold">3rd place pair</h3>
+      <p class="mt-1 text-sm text-muted">${esc(intro)} You can name them once two players have signed up or been placed.</p>
+    </div>`;
+  }
+  const firstId = savedIds[0] || choices[0]?.userId;
+  const secondId = savedIds[1] || choices.find((player) => Number(player.userId) !== Number(firstId))?.userId;
+  const poolKnown = pools.some((pool) => String(pool.id) === String(saved?.poolId || ""));
+  const poolField = pools.length
+    ? `<label class="block text-xs font-bold tracking-widest text-muted">BRACKET
+        <select name="poolId" class="mt-1" aria-label="Bracket for 3rd place" required>
+          ${poolKnown ? "" : `<option value="" disabled selected>Choose a bracket</option>`}
+          ${pools
+            .map((pool) => `<option value="${esc(pool.id)}"${String(saved?.poolId || "") === String(pool.id) ? " selected" : ""}>${esc(pool.name)}</option>`)
+            .join("")}
+        </select>
+      </label>`
+    : "";
+  const savedLine = saved?.players?.length
+    ? `<p class="mt-2 text-sm gold">Saved 3rd: ${esc(saved.players.map((player) => player.name).join(" and "))}.</p>`
+    : "";
+  return `<div class="mt-5 border-t border-white/10 pt-4">
+    <h3 class="text-base font-bold">3rd place pair</h3>
+    <p class="mt-1 text-sm text-muted">${esc(intro)}</p>
+    ${savedLine}
+    <form class="mt-3 space-y-3" data-form="TOURNAMENTTHIRD" data-id="${t.id}">
+      ${poolField}
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="block text-xs font-bold tracking-widest text-muted">FIRST PLAYER
+          <select name="playerA" class="mt-1" aria-label="First 3rd-place player" required>${choices.map((player) => thirdPlaceOption(player, firstId)).join("")}</select>
+        </label>
+        <label class="block text-xs font-bold tracking-widest text-muted">SECOND PLAYER
+          <select name="playerB" class="mt-1" aria-label="Second 3rd-place player" required>${choices.map((player) => thirdPlaceOption(player, secondId)).join("")}</select>
+        </label>
+      </div>
+      <button class="btn-gold" type="submit">SAVE 3RD PLACE</button>
+    </form>
+    ${saved ? `<form class="mt-2" data-form="TOURNAMENTTHIRDCLEAR" data-id="${t.id}"><button class="btn-ghost" type="submit">CLEAR 3RD PLACE</button></form>` : ""}
+  </div>`;
+}
+function avgPoolMoveLabel(side) {
+  return side === "high" ? "MOVE TO \u2212 AVG" : "MOVE TO + AVG";
+}
+function avgPoolPlayerRow(player, side) {
+  const to = side === "high" ? "low" : "high";
+  const moved =
+    player.signedUpBand && player.signedUpBand !== side
+      ? ` <span class="text-muted">signed up ${player.signedUpBand === "high" ? "+" : "\u2212"}</span>`
+      : "";
+  return `<div class="avg-pool-player" data-pool-player data-user-id="${Number(player.userId)}">
+    <span class="min-w-0">${esc(player.name)} <span class="text-muted">avg ${esc(player.avg)}</span>${moved}</span>
+    <button class="btn-ghost" type="button" data-act="move-avg-pool" data-to="${to}">${avgPoolMoveLabel(side)}</button>
+  </div>`;
+}
+function syncAvgPools(board) {
+  if (!board) return;
+  const counts = {};
+  for (const side of ["high", "low"]) {
+    const list = board.querySelector(`[data-pool-list="${side}"]`);
+    const rows = list ? [...list.querySelectorAll("[data-pool-player]")] : [];
+    counts[side] = rows.length;
+    const countNode = board.querySelector(`[data-pool-count="${side}"]`);
+    if (countNode) countNode.textContent = String(rows.length);
+    if (!list) continue;
+    const empty = list.querySelector("[data-pool-empty]");
+    if (!rows.length && !empty) {
+      const note = document.createElement("p");
+      note.className = "text-sm text-muted";
+      note.dataset.poolEmpty = "";
+      note.textContent = "No one in this pool.";
+      list.appendChild(note);
+    } else if (rows.length && empty) empty.remove();
+  }
+  const even = board.querySelector("[data-pool-even]");
+  if (!even) return;
+  const match = counts.high === counts.low;
+  even.textContent = match ? "The pools are even." : "The pools are not even yet.";
+  even.classList.toggle("gold", match);
+  even.classList.toggle("text-muted", !match);
+}
+function tournamentAvgPools(t) {
+  const pools = t.avgPools;
+  if (!t.canManage || !pools) return "";
+  const intro =
+    pools.kind === "draw"
+      ? "Move players between the + avg and \u2212 avg pools so the two sides match before the name draw. A player stays in one pool. Draw on the wheel uses these pools."
+      : "Move players between the + avg and \u2212 avg pools so the two pools match. Each pool has its own bracket. A player stays in one pool.";
+  const column = (side, label, people) => {
+    const rows = (people || []).map((player) => (pools.editable ? avgPoolPlayerRow(player, side) : `<div class="avg-pool-player"><span class="min-w-0">${esc(player.name)} <span class="text-muted">avg ${esc(player.avg)}</span></span></div>`)).join("");
+    return `<div class="avg-pool-col">
+      <h3 class="text-xs font-bold tracking-widest gold">${label} · <span data-pool-count="${side}">${(people || []).length}</span></h3>
+      <p class="text-xs text-muted">${esc(side === "high" ? pools.highLabel : pools.lowLabel)}</p>
+      <div data-pool-list="${side}">${rows || `<p class="text-sm text-muted" data-pool-empty>No one in this pool.</p>`}</div>
+    </div>`;
+  };
+  const board = `<div data-avg-pools>
+    <p class="mt-1 text-sm text-muted">${esc(intro)}</p>
+    <p class="mt-2 text-sm ${pools.even ? "gold" : "text-muted"}" data-pool-even>${pools.even ? "The pools are even." : "The pools are not even yet."}</p>
+    ${pools.lockedReason ? `<p class="mt-2 text-sm text-muted">${esc(pools.lockedReason)}</p>` : ""}
+    <div class="avg-pool-board mt-3">
+      ${column("high", "+ avg", pools.high)}
+      ${column("low", "\u2212 avg", pools.low)}
+    </div>
+  </div>`;
+  if (!pools.editable) return `<div class="mt-5 border-t border-white/10 pt-4"><h3 class="text-base font-bold">Average pools</h3>${board}</div>`;
+  if (!(pools.high || []).length && !(pools.low || []).length) {
+    return `<div class="mt-5 border-t border-white/10 pt-4">
+      <h3 class="text-base font-bold">Average pools</h3>
+      <p class="mt-1 text-sm text-muted">${esc(intro)} No one has signed up yet.</p>
+    </div>`;
+  }
+  return `<div class="mt-5 border-t border-white/10 pt-4">
+    <h3 class="text-base font-bold">Average pools</h3>
+    <form class="mt-3 space-y-3" data-form="TOURNAMENTPOOLS" data-id="${t.id}">
+      ${board}
+      <button class="btn-gold" type="submit">SAVE POOLS</button>
+    </form>
+  </div>`;
+}
+function homePodiumDismiss(t) {
+  if (!isOwner() || t.status !== "complete") return "";
+  if (t.homePodiumHidden) {
+    return `<div class="mt-5 border-t border-white/10 pt-4">
+      <h3 class="text-base font-bold">Remove winners from Home</h3>
+      <p class="mt-1 text-sm text-muted">The winners post is already off the Home page. Players, results, and the winner on this page stay.</p>
+    </div>`;
+  }
+  return `<div class="mt-5 border-t border-white/10 pt-4">
+    <h3 class="text-base font-bold">Remove winners from Home</h3>
+    <p class="mt-1 text-sm text-muted">This only takes the winners podium off the landing page. Players, results, the bracket, and the winner on this page stay.</p>
+    <form class="mt-3" data-form="TOURNAMENTHOMEPODIUM" data-id="${t.id}">
+      <button class="btn-ghost" type="submit">REMOVE WINNERS FROM HOME</button>
+    </form>
+  </div>`;
+}
+function tournamentStaffPanel(t) {
+  if (!t.canManage) return "";
+  const editing = Number(state.editingTournamentId) === Number(t.id);
+  const hasBracket = Boolean(t.bracket) || (t.draws || []).length > 0;
+  const generate =
+    t.status === "complete"
+      ? ""
+      : `<form data-form="TOURNAMENTBRACKET" data-id="${t.id}">
+        ${hasBracket ? `<input type="hidden" name="replace" value="1">` : ""}
+        <button class="btn-gold" type="submit">${hasBracket ? "REGENERATE BRACKET" : "GENERATE BRACKET"}</button>
+      </form>`;
+  const edit = editing
+    ? `<form class="mt-4 space-y-3" data-form="EDITTOURNAMENT" data-id="${t.id}">
+        <input name="title" maxlength="80" required value="${esc(t.title)}" aria-label="Title">
+        <input name="startsAt" type="datetime-local" required value="${esc(toLocalInputFromInstant(t.startsAt))}" aria-label="Start date and time">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <input name="capacity" inputmode="numeric" placeholder="Player limit (optional)" aria-label="Player limit" value="${t.capacity ?? ""}">
+          <input name="bestOf" inputmode="numeric" placeholder="Best of (optional)" aria-label="Best of" value="${t.bestOf ?? ""}">
+        </div>
+        <textarea name="description" rows="4" aria-label="Description">${esc(t.description || "")}</textarea>
+        <div class="flex flex-wrap gap-2">
+          <button class="btn-gold" type="submit">SAVE</button>
+          <button class="btn-ghost" type="button" data-act="edit-tournament" data-id="${t.id}">CANCEL</button>
+        </div>
+      </form>`
+    : `<div class="mt-3"><button class="btn-ghost" type="button" data-act="edit-tournament" data-id="${t.id}">EDIT DETAILS</button></div>`;
+  return panel(
+    `<h2 class="text-lg font-bold">Staff</h2>
+    <p class="mt-1 text-sm text-muted">${t.nameWheel !== false ? "The name wheels stay up until you generate the bracket. That replaces the wheels and starts the tournament." : "Generate the bracket when signup is done. That starts the tournament."} Even doubles pairs the highest average with the lowest. Random doubles uses one wheel for each side of the cutoff and spins those wheels in order. Saved team edits are used when you generate. Once the bracket is up, switch two teams on it to trade their places. Pairings stay as they are. That stays open until a result is saved. On the bracket, pick the winner of each match.</p>
+    <div class="mt-3 flex flex-wrap gap-2">${generate}
+      <form data-form="DELETETOURNAMENT" data-id="${t.id}"><button class="btn-ghost" type="submit">REMOVE</button></form>
+    </div>
+    ${edit}
+    ${tournamentAvgPools(t)}
+    ${tournamentThirdPlaceForm(t)}
+    ${homePodiumDismiss(t)}`,
+    "mt-6"
+  );
+}
+function staffPartnerName(t, entry) {
+  const mine = Number(entry.userId);
+  const card = (t.teamCards || []).find((item) => (item.playerIds || []).map(Number).includes(mine));
+  const otherId = card ? (card.playerIds || []).map(Number).find((id) => id && id !== mine) : null;
+  if (otherId) {
+    const person = (t.teamPlayers || t.entries || []).find((item) => Number(item.userId) === otherId);
+    if (person?.name) return person.name;
+  }
+  const team = (t.teams || []).find((item) => (item.playerIds || []).map(Number).includes(mine));
+  const other = (team?.players || []).find((item) => Number(item.userId) !== mine);
+  return other?.name || "";
+}
+function entrantPartner(t, entry) {
+  if (t.format !== "doubles" || t.partnerMode !== "choose") return "";
+  if (entry.confirmedPartnerUserId) return `with ${entry.partnerName}`;
+  if (entry.partnerRequestUserId) return `asked ${entry.requestedPartnerName}`;
+  const staffName = staffPartnerName(t, entry);
+  if (staffName) return `paired with ${staffName}`;
+  return "no partner yet";
+}
+function tournamentEntrants(t) {
+  const showBand = t.format === "doubles" && (t.partnerMode === "random" || t.poolMode === "avg");
+  const rows = (t.entries || [])
+    .map((entry) => {
+      const pill = showBand ? bandPill(entry) : "";
+      const where = [t.poolMode && t.poolMode !== "none" ? entry.poolName : "", entry.divisionLabel || ""].filter(Boolean).join(" · ");
+      return `<div class="split-row border-b border-white/10 py-2 text-sm">
+      <span class="min-w-0">${esc(entry.name)} ${pill} <span class="text-muted">avg ${esc(entry.avg)}${where ? ` · ${esc(where)}` : ""}</span></span>
+      <span class="text-muted">${esc(entrantPartner(t, entry))}</span>
+    </div>`;
+    })
+    .join("");
+  return panel(`<h2 class="text-lg font-bold">Signed up</h2><div class="mt-3">${rows || `<p class="text-sm text-muted">No one yet.</p>`}</div>`, "mt-6");
+}
+function tournamentUnpaired(t) {
+  const list = t.unpaired || [];
+  if (!list.length) return "";
+  const reason =
+    t.partnerMode === "choose"
+      ? "These players were not on a complete team when the bracket was made."
+      : t.partnerMode === "even"
+        ? "These players sat out so the remaining teams could be paired evenly."
+        : t.poolMode && t.poolMode !== "none"
+          ? "These players were left out of their pool."
+          : "These players were left out because the two sides of the average split were uneven.";
+  const rows = list
+    .map((entry) => `<div class="py-1 text-sm">${esc(entry.name)} ${t.format === "doubles" ? bandPill(entry) : ""} <span class="text-muted">avg ${esc(entry.avg)}</span></div>`)
+    .join("");
+  return panel(`<h2 class="text-lg font-bold">Left out of the draw</h2><p class="mt-1 text-sm text-muted">${esc(reason)}</p><div class="mt-3">${rows}</div>`, "mt-6");
+}
+function bracketSide(team, match) {
+  const winner = team && match.winnerTeamId === team.id;
+  const score = team && match.teamAId === team.id ? match.scoreA : team && match.teamBId === team.id ? match.scoreB : null;
+  const label = team ? team.name : match.status === "pending" ? "Waiting" : "Bye";
+  const seed = team?.seed ? `<span class="bracket-seed">#${team.seed}</span>` : "";
+  const scoreText = score == null || score === "" ? "" : `<span class="bracket-score">${esc(score)}</span>`;
+  return `<div class="bracket-side${winner ? " winner" : ""}">${seed}<span class="bracket-name">${esc(label)}</span>${scoreText}</div>`;
+}
+function tournamentResultForm(t, match) {
+  if (!t.canManage || !match.teamA || !match.teamB) return "";
+  if (match.status !== "pending" && match.status !== "complete") return "";
+  const button = (team) => {
+    const won = match.winnerTeamId === team.id;
+    const label = won ? `${team.name} won` : `${team.name} wins`;
+    return `<button class="${won ? "btn-gold" : "btn-ghost"}" type="submit" name="winnerTeamId" value="${esc(team.id)}">${esc(label)}</button>`;
+  };
+  return `<form class="bracket-result" data-form="TOURNAMENTRESULT" data-id="${t.id}" data-match="${esc(match.id)}">
+    <p class="text-xs font-bold tracking-widest text-muted">WIN / LOSS</p>
+    ${button(match.teamA)}
+    ${button(match.teamB)}
+  </form>`;
+}
+function bracketMarkup(t, bracket) {
+  return (bracket?.rounds || [])
+    .map((round) => {
+      const matches = (round.matches || []).filter((match) => match.status !== "empty");
+      if (!matches.length) return "";
+      return `<div class="bracket-round">
+      <h3 class="bracket-round-name">${esc(round.name)}</h3>
+      ${matches.map((match) => `<div class="bracket-match">${bracketSide(match.teamA, match)}${bracketSide(match.teamB, match)}${tournamentResultForm(t, match)}</div>`).join("")}
+    </div>`;
+    })
+    .join("");
+}
+function bracketSwapForm(t, draw) {
+  if (!t.canManage) return "";
+  if (t.teamsLocked || t.status === "complete") {
+    return `<p class="mt-4 text-sm text-muted">Teams stay in these places once a result is saved.</p>`;
+  }
+  const teams = (draw.teams || []).filter((team) => team?.id);
+  if (teams.length < 2) return "";
+  const options = teams
+    .slice()
+    .sort((a, b) => (Number(a.seed) || 0) - (Number(b.seed) || 0) || String(a.name || "").localeCompare(String(b.name || "")))
+    .map((team) => `<option value="${esc(team.id)}">${team.seed ? `#${esc(team.seed)} ` : ""}${esc(team.name || "Team")}</option>`)
+    .join("");
+  return `<form class="mt-4 space-y-3" data-form="TOURNAMENTSWAP" data-id="${t.id}">
+    <h3 class="text-base font-bold">Switch teams</h3>
+    <p class="text-sm text-muted">Trade two teams' places in this bracket. Who is on each team stays the same. The matchups change. This stops once a result is saved.</p>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="block text-xs font-bold tracking-widest text-muted">THIS TEAM
+        <select name="teamId" class="mt-1" aria-label="Team to move" required>
+          <option value="" disabled selected>Choose a team</option>
+          ${options}
+        </select>
+      </label>
+      <label class="block text-xs font-bold tracking-widest text-muted">TRADES PLACES WITH
+        <select name="withTeamId" class="mt-1" aria-label="Team to switch with" required>
+          <option value="" disabled selected>Choose a team</option>
+          ${options}
+        </select>
+      </label>
+    </div>
+    <button class="btn-gold" type="submit">SWITCH TEAMS</button>
+  </form>`;
+}
+function bracketSection(t, draw) {
+  const rounds = bracketMarkup(t, draw.bracket);
+  if (!rounds) return "";
+  const winner = draw.championName ? `<p class="mb-4 text-lg font-bold gold">Winner: ${esc(draw.championName)}</p>` : "";
+  const title = draw.name ? `Bracket · ${draw.name}` : "Bracket";
+  return `<section class="mt-6">
+    <h2 class="text-lg font-bold">${esc(title)}</h2>
+    <p class="mt-1 text-sm text-muted">Single elimination. Scroll sideways on a phone.</p>
+    ${winner}
+    ${bracketSwapForm(t, draw)}
+    <div class="bracket mt-4">${rounds}</div>
+  </section>`;
+}
+function tournamentBracket(t) {
+  if ((t.draws || []).length) return t.draws.map((draw) => bracketSection(t, draw)).join("");
+  if (!t.bracket) return "";
+  return bracketSection(t, { name: "", poolId: "all", championName: t.championName, bracket: t.bracket, teams: t.teams || [] });
+}
+function tournamentWatchKey(t) {
+  const bits = [t?.status || "", t?.wheel?.reveal?.id || "", t?.championName || ""];
+  const pushBracket = (bracket) => {
+    for (const round of bracket?.rounds || []) {
+      for (const match of round.matches || []) {
+        bits.push(`${match.id}:${match.status}:${match.teamAId || ""}:${match.teamBId || ""}:${match.winnerTeamId || ""}`);
+      }
+    }
+  };
+  pushBracket(t?.bracket);
+  for (const draw of t?.draws || []) pushBracket(draw.bracket);
+  bits.push((t?.entries || []).map((entry) => entry.userId).join("."));
+  bits.push((t?.thirdPlace?.playerIds || []).join("."));
+  return bits.join("|");
+}
+function wheelFace(players) {
+  return `<div class="wheel-stage" data-tournament-wheel>
+      <div class="wheel-pointer" aria-hidden="true"></div>
+      <div class="wheel-rotor" data-wheel-rotor>${wheelSvg(players)}</div>
+    </div>`;
+}
+function tournamentWheel(t) {
+  const wheel = t.wheel || { players: [], reveal: null };
+  const players = wheel.players || [];
+  const wheels = Array.isArray(wheel.wheels) && wheel.wheels.length ? wheel.wheels : null;
+  const payload = {
+    doubles: t.format === "doubles",
+    multi: Boolean(wheels),
+    players,
+    wheels: (wheels || []).map((item) => ({ id: item.id, name: item.name, players: item.players || [] })),
+    reveal: wheel.reveal || null,
+  };
+  const canSpin = t.canManage && t.format === "doubles" && t.status !== "complete" && !t.teamsLocked;
+  const blurb = wheels
+    ? t.poolMode === "division"
+      ? "Each division pool has its own wheels, one for each side of the cutoff. Draw partners and the pools spin in order. Each pair is one landing from each of that pool's wheels."
+      : "Each side of the cutoff has its own wheel. Draw partners and the wheels spin in order, one player from each side."
+    : t.format === "doubles"
+      ? "Every player who signed up is on the wheel. Make even teams and it spins, landing on each player in the draw."
+      : "Every player who signed up is on the wheel. The bracket replaces it when the tournament starts.";
+  const spin =
+    canSpin && t.partnerMode === "random"
+      ? `<form class="mt-4 flex justify-center" data-form="TOURNAMENTDRAW" data-id="${t.id}"><button class="btn-gold" type="submit">DRAW ON THE WHEEL</button></form>`
+      : canSpin && t.partnerMode !== "choose"
+        ? `<form class="mt-4 flex justify-center" data-form="TOURNAMENTBALANCE" data-id="${t.id}"><button class="btn-gold" type="submit">MAKE EVEN TEAMS</button></form>`
+        : "";
+  const faces = wheels
+    ? `<div class="wheel-grid" data-tournament-wheels>${wheels
+        .map((item) => {
+          const names = (item.players || []).map((player) => `<li>${esc(player.name)}</li>`).join("");
+          return `<div class="wheel-card" data-wheel-id="${esc(item.id)}">
+            <h3 class="wheel-card-name">${esc(item.name)}</h3>
+            ${wheelFace(item.players || [])}
+            ${names ? `<ul class="wheel-names">${names}</ul>` : `<p class="wheel-names">No one in this pool yet.</p>`}
+          </div>`;
+        })
+        .join("")}</div>`
+    : `${wheelFace(players)}${players.length ? `<ul class="wheel-names">${players.map((player) => `<li>${esc(player.name)}</li>`).join("")}</ul>` : ""}`;
+  const idle = wheels
+    ? players.length
+      ? "Each pool is on its own wheel."
+      : "No one has signed up yet."
+    : players.length
+      ? "Every signed-up player is on the wheel."
+      : "No one has signed up yet.";
+  return panel(
+    `<h2 class="text-lg font-bold">${wheels && wheels.length > 1 ? "Name wheels" : "Name wheel"}</h2>
+    <p class="mt-1 text-sm text-muted">${esc(blurb)}</p>
+    ${faces}
+    <p class="wheel-live" data-wheel-live aria-live="polite">${idle}</p>
+    <ol class="wheel-drawn" data-wheel-teams></ol>
+    ${spin}
+    <div hidden data-wheel-state>${esc(JSON.stringify(payload))}</div>`,
+    "mt-6"
+  );
+}
+function tournamentStage(t) {
+  if ((t.draws || []).length || t.bracket) return tournamentBracket(t);
+  if (t.nameWheel !== false) return tournamentWheel(t);
+  return "";
+}
+function tournamentBands(t) {
+  if (t.poolMode === "avg" || t.poolMode === "division") {
+    const rows = (t.poolCounts || []).map((pool) => `${pool.count} in ${pool.name}`).join(" · ");
+    return rows ? `<p class="mt-2 text-sm text-muted">Signed up: ${esc(rows)}. Each pool has its own bracket.</p>` : "";
+  }
+  if (t.format !== "doubles" || t.partnerMode !== "random" || !t.bandCounts) return "";
+  const split = t.avgSplit ?? 50;
+  return `<p class="mt-2 text-sm text-muted">Signed up: ${t.bandCounts.high} in ${split}+ · ${t.bandCounts.low} in ${split}-.</p>`;
+}
+function tournamentPoolList(t) {
+  if (t.poolMode !== "division" || !(t.pools || []).length) return "";
+  const rows = t.pools.map((pool) => `${pool.name}: ${(pool.divisionNames || []).join(", ")}`).join(" · ");
+  return `<p class="mt-2 text-sm text-muted">${esc(rows)}</p>`;
+}
+function tournamentPoolNote(t) {
+  if (!t.viewer || t.format !== "doubles" || t.partnerMode !== "random") return "";
+  const split = t.avgSplit ?? 50;
+  return `<p class="mt-2 text-sm">Your profile average is ${esc(t.viewer.avg)} (${esc(t.viewer.bandLabel)}). ${esc(split)}+ is an average of ${esc(split)} or higher. That side is set when you sign up. Staff can move players between the pools before the name draw.</p>`;
+}
+async function pageTournaments() {
+  const d = await api("/api/tournaments");
+  const cards = (d.tournaments || []).map(tournamentCard).join("");
+  return layout(
+    `<div class="mx-auto max-w-3xl px-4 py-10">
+      <h1 class="page-title font-extrabold">Tournaments</h1>
+      <p class="mt-2 text-sm text-muted">Sign up for a scheduled tournament. Owners and head admins can post an open event or limit it to chosen divisions. A division admin posts for their own players only. Doubles can build even teams, draw random mixed pairs around a cutoff, or let players choose a partner. Signups can be split into separate brackets by average or by division. The name wheel is optional. Random doubles gives each side of the cutoff its own wheel, and those wheels spin in order. An open singles field can be Luck of the Draw.</p>
+      ${pageFlash()}
+      ${d.canManage ? tournamentPostForm(d) : ""}
+      <div class="mt-6 space-y-3">${cards || `<p class="text-sm text-muted">No tournaments posted yet.</p>`}</div>
+    </div>`,
+    { arena: true }
+  );
+}
+async function pageTournament(id) {
+  const d = await api(`/api/tournaments/${id}`);
+  const t = d.tournament;
+  return layout(
+    `<div class="mx-auto max-w-5xl px-4 py-10" data-tournament-page="${t.id}" data-tournament-watch="${esc(tournamentWatchKey(t))}">
+      <a href="/tournaments" class="gold text-sm font-bold">← Tournaments</a>
+      <div class="mt-4 flex flex-wrap items-start justify-between gap-3">
+        <h1 class="page-title font-extrabold">${esc(t.title)}</h1>
+        <span class="text-xs font-bold tracking-widest gold">${esc(tournamentStatusLabel(t.status))}</span>
+      </div>
+      <p class="mt-2 text-sm text-muted">${tournamentMeta(t).map((bit) => esc(bit)).join(" · ")}</p>
+      <p class="mt-1 text-xs text-muted">Posted by ${esc(t.postedByName)}</p>
+      ${pageFlash()}
+      ${t.description ? `<div class="mt-4 text-sm leading-relaxed">${multilineText(t.description)}</div>` : ""}
+      <p class="mt-4 text-sm text-muted">${esc(tournamentRules(t))}</p>
+      ${tournamentBands(t)}
+      ${tournamentPoolList(t)}
+      ${tournamentPoolNote(t)}
+      ${tournamentActions(t)}
+      ${tournamentStage(t)}
+      ${tournamentPartnerPanel(t)}
+      ${tournamentStaffPanel(t)}
+      ${tournamentTeamEditor(t)}
+      ${tournamentEntrants(t)}
+      ${tournamentUnpaired(t)}
     </div>`,
     { arena: true }
   );
@@ -2523,13 +4617,336 @@ function matchRoute(path) {
   if (q === "/rules") return ["rules"];
   if (q === "/about" || q === "/contact") return ["about"];
   if (q === "/announcements") return ["news"];
+  if (q === "/players") return ["players"];
+  if (q === "/tournaments") return ["tournaments"];
+  m = q.match(/^\/tournaments\/(\d+)$/);
+  if (m) return ["tournament", m[1]];
   if (q === "/admin") return ["admin"];
   m = q.match(/^\/player\/(\d+)$/);
   if (m) return ["player", m[1]];
   return ["home"];
 }
 
+const wheelTimers = [];
+function clearWheelTimers() {
+  for (const id of wheelTimers) clearTimeout(id);
+  wheelTimers.length = 0;
+}
+function mountTournamentWheel() {
+  clearWheelTimers();
+  const stage = document.querySelector("[data-tournament-wheel]");
+  if (!stage) {
+    state.wheelSpinning = null;
+    return;
+  }
+  const box = stage.closest(".glass") || stage.parentElement;
+  let payload = {};
+  try {
+    payload = JSON.parse(box?.querySelector("[data-wheel-state]")?.textContent || "{}");
+  } catch {
+    payload = {};
+  }
+  const live = box?.querySelector("[data-wheel-live]");
+  const teamsEl = box?.querySelector("[data-wheel-teams]");
+  const reveal = payload.reveal;
+  const say = (text) => {
+    if (live) live.textContent = text;
+  };
+  const names = new Map();
+  const remember = (list) => {
+    for (const player of list || []) names.set(Number(player.userId), player.name);
+  };
+  remember(payload.players);
+  for (const wheel of payload.wheels || []) remember(wheel.players);
+  remember(reveal?.satOut);
+  const paint = (pairsDone) => {
+    if (!teamsEl || !reveal) return;
+    const pairs = reveal.pairs || [];
+    const items = pairs.slice(0, pairsDone).map((pair, index) => {
+      const label = pair.map((id) => names.get(Number(id)) || "Player").join(" & ");
+      return `<li><span>Team ${index + 1}</span><b>${esc(label)}</b></li>`;
+    });
+    if (pairsDone >= pairs.length && (reveal.satOut || []).length) {
+      items.push(`<li><span>Sat out</span><b>${esc(reveal.satOut.map((person) => person.name).join(", "))}</b></li>`);
+    }
+    teamsEl.innerHTML = items.join("");
+  };
+  const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const rotors = new Map();
+  if (payload.multi) {
+    for (const card of box.querySelectorAll("[data-wheel-id]")) {
+      const wheel = (payload.wheels || []).find((item) => String(item.id) === String(card.dataset.wheelId));
+      const players = wheel?.players || [];
+      const rotor = card.querySelector("[data-wheel-rotor]");
+      const rotation = players.length ? wheelStopRotation(0, players.length) : 0;
+      if (rotor) {
+        rotor.style.transition = "none";
+        rotor.style.transform = `rotate(${rotation}deg)`;
+      }
+      rotors.set(String(card.dataset.wheelId), { card, rotor, players, rotation });
+    }
+  }
+  const singleRotor = stage.querySelector("[data-wheel-rotor]");
+  const singlePlayers = payload.players || [];
+  let singleRotation = singlePlayers.length ? wheelStopRotation(0, singlePlayers.length) : 0;
+  if (!payload.multi && singleRotor) {
+    singleRotor.style.transition = "none";
+    singleRotor.style.transform = `rotate(${singleRotation}deg)`;
+  }
+  const spinTo = (wheelId, userId, ms, snap = false) => {
+    const reduced = reducedMotion();
+    if (payload.multi) {
+      const wheel = rotors.get(String(wheelId));
+      if (!wheel?.rotor) return;
+      const index = wheel.players.findIndex((player) => Number(player.userId) === Number(userId));
+      if (index < 0) return;
+      for (const other of rotors.values()) other.card.classList.toggle("is-active", other === wheel && !snap);
+      if (snap) {
+        wheel.rotation = wheelStopRotation(index, wheel.players.length);
+        wheel.rotor.style.transition = "none";
+        wheel.rotor.style.transform = `rotate(${wheel.rotation}deg)`;
+        return;
+      }
+      const turns = reduced ? 0 : ms < 700 ? 1 : 4;
+      wheel.rotation = nextWheelRotation(wheel.rotation, index, wheel.players.length, turns);
+      wheel.rotor.style.transition = reduced ? "none" : `transform ${Math.max(0, ms)}ms cubic-bezier(.12,.75,.12,1)`;
+      wheel.rotor.style.transform = `rotate(${wheel.rotation}deg)`;
+      return;
+    }
+    const index = singlePlayers.findIndex((player) => Number(player.userId) === Number(userId));
+    if (index < 0 || !singleRotor) return;
+    if (snap) {
+      singleRotation = wheelStopRotation(index, singlePlayers.length);
+      singleRotor.style.transition = "none";
+      singleRotor.style.transform = `rotate(${singleRotation}deg)`;
+      return;
+    }
+    const turns = reduced ? 0 : ms < 700 ? 1 : 4;
+    singleRotation = nextWheelRotation(singleRotation, index, singlePlayers.length, turns);
+    singleRotor.style.transition = reduced ? "none" : `transform ${Math.max(0, ms)}ms cubic-bezier(.12,.75,.12,1)`;
+    singleRotor.style.transform = `rotate(${singleRotation}deg)`;
+  };
+  const signedUp = payload.multi
+    ? (payload.wheels || []).some((wheel) => (wheel.players || []).length)
+    : singlePlayers.length > 0;
+  if (!signedUp) {
+    say("No one has signed up yet.");
+    state.wheelSpinning = null;
+    return;
+  }
+  const spins = payload.multi && Array.isArray(reveal?.spins) && reveal.spins.length ? reveal.spins : null;
+  if (payload.multi && !spins) {
+    say("Each pool is on its own wheel. Draw partners and the wheels spin in order.");
+    state.wheelSpinning = null;
+    return;
+  }
+  if (!payload.multi && !reveal?.order?.length) {
+    say(payload.doubles ? "Every signed-up player is on the wheel. It spins when even teams are drawn." : "Every signed-up player is on the wheel.");
+    state.wheelSpinning = null;
+    return;
+  }
+  const sequence = spins || (reveal.order || []).map((userId) => ({ wheelId: "", userId }));
+  let started = Date.parse(reveal.startedAt);
+  const force = String(state.wheelForcePlay || "") === String(reveal.id);
+  if (force) {
+    started = Date.now();
+    state.wheelForcePlay = null;
+    (box?.querySelector("[data-tournament-wheels]") || stage).scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  const step = Number(reveal.stepMs) || 2200;
+  const spinMs = Math.max(450, Math.round(step * 0.72));
+  const count = sequence.length;
+  const finish = (snap) => {
+    if (snap) {
+      if (payload.multi) {
+        const last = new Map();
+        for (const spin of sequence) last.set(String(spin.wheelId), spin.userId);
+        for (const [wheelId, userId] of last) spinTo(wheelId, userId, 0, true);
+      } else spinTo("", sequence[count - 1]?.userId, 0, true);
+    }
+    for (const wheel of rotors.values()) wheel.card.classList.remove("is-active");
+    paint((reveal.pairs || []).length);
+    say("Teams are set. The bracket appears here when the tournament is ready to start.");
+    state.wheelSpinning = null;
+    if (state.tournamentDirty) {
+      state.tournamentDirty = false;
+      render();
+    }
+  };
+  const playIndex = (index, into) => {
+    const spin = sequence[index];
+    const wheel = (payload.wheels || []).find((item) => String(item.id) === String(spin.wheelId));
+    const name = names.get(Number(spin.userId)) || "Player";
+    const remain = Math.max(280, spinMs - into);
+    const already = into >= spinMs;
+    spinTo(spin.wheelId, spin.userId, already ? 0 : remain, already);
+    if (payload.multi && !already) say(`Spinning ${wheel?.name || "the wheel"}`);
+    const timer = setTimeout(() => {
+      say(payload.multi ? `${wheel?.name || "Wheel"} landed on ${name}` : `Landed on ${name}`);
+      if (index % 2 === 1) paint((index + 1) / 2);
+    }, already ? 0 : remain);
+    wheelTimers.push(timer);
+  };
+  const plan = wheelPlan(Date.now(), started, count, step);
+  if (plan.phase === "done") {
+    finish(true);
+    return;
+  }
+  state.wheelSpinning = reveal.id;
+  if (plan.phase === "wait") {
+    say(payload.multi ? "The wheels are about to spin." : "The wheel is about to spin.");
+    wheelTimers.push(setTimeout(() => mountTournamentWheel(), plan.delayMs + 20));
+    return;
+  }
+  paint(plan.donePairs);
+  playIndex(plan.index, plan.into || 0);
+  for (let index = plan.index + 1; index < count; index++) {
+    const at = started + index * step;
+    wheelTimers.push(setTimeout(() => playIndex(index, 0), Math.max(0, at - Date.now())));
+  }
+  const endAt = started + count * step;
+  wheelTimers.push(setTimeout(() => finish(false), Math.max(0, endAt - Date.now()) + 40));
+}
+let tournamentPollGen = 0;
+function stopTournamentWatch() {
+  tournamentPollGen += 1;
+  if (state.tournamentPoll) clearInterval(state.tournamentPoll);
+  state.tournamentPoll = null;
+}
+function startTournamentWatch() {
+  stopTournamentWatch();
+  const page = document.querySelector("[data-tournament-page]");
+  if (!page) return;
+  const id = page.dataset.tournamentPage;
+  const gen = tournamentPollGen;
+  state.tournamentPoll = setInterval(() => refreshTournament(gen, id), 2500);
+}
+async function refreshTournament(gen, id) {
+  if (gen !== tournamentPollGen || state.rendering || state.wheelHold) return;
+  const page = document.querySelector("[data-tournament-page]");
+  if (!page || page.dataset.tournamentPage !== String(id)) return;
+  const active = document.activeElement;
+  if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
+  try {
+    const data = await api(`/api/tournaments/${id}`);
+    if (gen !== tournamentPollGen) return;
+    const next = tournamentWatchKey(data.tournament);
+    const current = document.querySelector("[data-tournament-page]")?.dataset.tournamentWatch || "";
+    if (next === current) return;
+    const bracketLive = Boolean(data.tournament.bracket) || (data.tournament.draws || []).length > 0;
+    const sameReveal = String(data.tournament.wheel?.reveal?.id || "") === String(state.wheelSpinning || "");
+    if (state.wheelSpinning && sameReveal && !bracketLive) {
+      state.tournamentDirty = true;
+      return;
+    }
+    state.tournamentDirty = false;
+    render();
+  } catch {
+    /* keep the open tournament page */
+  }
+}
+function chatNoticeKey(items) {
+  return (items || []).map((item) => `${item.fixtureId}:${item.count}:${item.latestAt || ""}`).join("|");
+}
+let chatPollGen = 0;
+function stopChatWatch() {
+  chatPollGen += 1;
+  if (state.chatPoll) clearInterval(state.chatPoll);
+  state.chatPoll = null;
+}
+async function loadStatsAlerts() {
+  if (!state.user) {
+    state.statsAlerts = [];
+    return;
+  }
+  try {
+    const data = await api("/api/my-fixtures?alerts=1");
+    state.statsAlerts = data.alerts || [];
+  } catch {
+    state.statsAlerts = state.statsAlerts || [];
+  }
+}
+function statsAlertKey(items) {
+  return (items || []).map((item) => `${item.fixtureId}:${item.kind}:${item.source}:${item.note || ""}`).join("|");
+}
+async function loadChatNotices() {
+  if (!state.user) {
+    state.chatUnread = [];
+    return;
+  }
+  try {
+    const data = await api("/api/fixtures/chats?summary=1");
+    state.chatUnread = data.unread || [];
+  } catch {
+    state.chatUnread = state.chatUnread || [];
+  }
+}
+function startChatWatch() {
+  stopChatWatch();
+  if (!state.user) return;
+  const gen = chatPollGen;
+  state.chatPoll = setInterval(() => refreshChatNotices(gen), 12000);
+}
+async function refreshChatNotices(gen) {
+  if (gen !== chatPollGen || !state.user || state.rendering) return;
+  const active = document.activeElement;
+  if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
+  try {
+    const data = await api("/api/fixtures/chats?summary=1");
+    if (gen !== chatPollGen) return;
+    const next = data.unread || [];
+    let popupChanged = false;
+    if (state.chatOpen) {
+      try {
+        const chatData = await api(`/api/fixtures/${state.chatOpen}/chat`);
+        if (gen !== chatPollGen) return;
+        const prev = JSON.stringify({
+          messages: state.chatPopup?.messages || [],
+          locked: Boolean(state.chatPopup?.locked),
+          canPost: Boolean(state.chatPopup?.canPost),
+        });
+        const incoming = JSON.stringify({
+          messages: chatData.chat?.messages || [],
+          locked: Boolean(chatData.chat?.locked),
+          canPost: Boolean(chatData.chat?.canPost),
+        });
+        if (prev !== incoming) {
+          state.chatPopup = chatData.chat;
+          state.chatPopupError = "";
+          popupChanged = true;
+        }
+      } catch {
+        /* keep the open chat as it is */
+      }
+    }
+    const visible = state.chatOpen ? next.filter((item) => Number(item.fixtureId) !== Number(state.chatOpen)) : next;
+    let nextAlerts = state.statsAlerts || [];
+    try {
+      const alertData = await api("/api/my-fixtures?alerts=1");
+      if (gen !== chatPollGen) return;
+      nextAlerts = alertData.alerts || [];
+    } catch {
+      nextAlerts = state.statsAlerts || [];
+    }
+    const alertsChanged = statsAlertKey(nextAlerts) !== statsAlertKey(state.statsAlerts);
+    if (!popupChanged && !alertsChanged && chatNoticeKey(visible) === chatNoticeKey(state.chatUnread)) return;
+    state.chatUnread = visible;
+    state.statsAlerts = nextAlerts;
+    render();
+  } catch {
+    /* leave the current notices in place */
+  }
+}
 async function render() {
+  if (state.rendering) {
+    state.renderAgain = true;
+    return;
+  }
+  state.rendering = true;
+  stopChatWatch();
+  stopTournamentWatch();
+  clearWheelTimers();
+  stopPodiumConfetti();
   const app = document.getElementById("app");
   const route = matchRoute(state.path + location.search);
   try {
@@ -2546,7 +4963,11 @@ async function render() {
       return;
     }
     await loadNavTree();
+    await loadLeagueNotice();
     await loadNewsMeta();
+    await loadTournamentBubble();
+    await loadChatNotices();
+    await loadStatsAlerts();
     const map = {
       home: pageHome,
       regionals: pageRegionals,
@@ -2563,6 +4984,9 @@ async function render() {
       rules: pageRules,
       about: () => pageAbout(),
       news: pageNews,
+      players: pagePlayers,
+      tournaments: pageTournaments,
+      tournament: () => pageTournament(route[1]),
       admin: pageAdmin,
     };
     app.innerHTML = await map[route[0]]();
@@ -2577,12 +5001,79 @@ async function render() {
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
     if (route[0] === "admin") queueAdminScan();
+    document.querySelectorAll(".match-chat-log").forEach((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    document.querySelectorAll('form[data-form="POSTTOURNAMENT"]').forEach(syncTournamentForm);
+    document.querySelectorAll('form[data-form="TOURNAMENTTEAMS"]').forEach(syncTeamForm);
+    mountTournamentWheel();
+    mountPodiumConfetti();
+    startTournamentWatch();
+    startChatWatch();
   } catch (err) {
     app.innerHTML = layout(`<div class="px-4 py-20 text-center sm:px-6"><p class="gold">${esc(err.message)}</p></div>`, { arena: true });
+  } finally {
+    state.rendering = false;
+    if (state.renderAgain) {
+      state.renderAgain = false;
+      render();
+    }
   }
 }
 
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !state.chatOpen) return;
+  state.chatOpen = null;
+  state.chatPopup = null;
+  state.chatPopupError = "";
+  state.chatNotice = "";
+  render();
+});
+
 document.addEventListener("click", async (e) => {
+  const podiumPick = e.target.closest("[data-act=podium-pick]");
+  if (podiumPick) {
+    e.preventDefault();
+    state.podiumEventId = Number(podiumPick.dataset.id);
+    render();
+    return;
+  }
+  const pushEnable = e.target.closest("[data-act=push-enable]");
+  if (pushEnable) {
+    e.preventDefault();
+    try {
+      await enableThisPhoneAlerts();
+    } catch (err) {
+      state.error = err.message || "Could not enable alerts";
+      state.notice = "";
+      render();
+    }
+    return;
+  }
+  const pushStop = e.target.closest("[data-act=push-stop]");
+  if (pushStop) {
+    e.preventDefault();
+    try {
+      await stopThisPhoneAlerts();
+    } catch (err) {
+      state.error = err.message || "Could not stop alerts";
+      state.notice = "";
+      render();
+    }
+    return;
+  }
+  const intentBtn = e.target.closest('form[data-form="DROPLEAGUE"] button[name="intent"]');
+  if (intentBtn) {
+    const form = intentBtn.closest("form");
+    let hidden = form?.querySelector('input[type="hidden"][name="intent"]');
+    if (form && !hidden) {
+      hidden = document.createElement("input");
+      hidden.type = "hidden";
+      hidden.name = "intent";
+      form.appendChild(hidden);
+    }
+    if (hidden) hidden.value = intentBtn.value;
+  }
   const fmtBtn = e.target.closest("[data-act=news-fmt]");
   if (fmtBtn) {
     e.preventDefault();
@@ -2615,6 +5106,21 @@ document.addEventListener("click", async (e) => {
     document.querySelectorAll("[data-news-emoji-picker]").forEach((el) => el.classList.add("hidden"));
     document.querySelectorAll("[data-act=news-emoji-toggle]").forEach((el) => el.setAttribute("aria-expanded", "false"));
   }
+  const openChat = e.target.closest("[data-act=open-chat]");
+  if (openChat) {
+    e.preventDefault();
+    openFixtureChat(openChat.dataset.id);
+    return;
+  }
+  if (e.target.closest("[data-act=close-chat]")) {
+    e.preventDefault();
+    state.chatOpen = null;
+    state.chatPopup = null;
+    state.chatPopupError = "";
+    state.chatNotice = "";
+    render();
+    return;
+  }
   const toggle = e.target.closest("[data-act=toggle-password]");
   if (toggle) {
     e.preventDefault();
@@ -2625,6 +5131,115 @@ document.addEventListener("click", async (e) => {
     input.type = show ? "text" : "password";
     toggle.textContent = show ? "Hide" : "Show";
     toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    return;
+  }
+  const editFixture = e.target.closest("[data-act=edit-fixture]");
+  if (editFixture) {
+    e.preventDefault();
+    const id = Number(editFixture.dataset.id);
+    state.editingFixtureId = Number(state.editingFixtureId) === id ? null : id;
+    state.deskFolds = { ...(state.deskFolds || {}), "manage-fixtures": true };
+    render();
+    return;
+  }
+  const noticeFixture = e.target.closest("[data-act=notice-fixture]");
+  if (noticeFixture) {
+    e.preventDefault();
+    const id = Number(noticeFixture.dataset.id);
+    state.noticeFixtureId = Number(state.noticeFixtureId) === id ? null : id;
+    const fold = noticeFixture.closest("[data-notice-league-id]");
+    if (fold) {
+      const leagueId = Number(fold.getAttribute("data-notice-league-id"));
+      const cur = Array.isArray(state.noticeLeagueOpenIds) ? state.noticeLeagueOpenIds.map(Number) : [];
+      state.noticeLeagueOpenIds = [...new Set([...cur, leagueId])];
+    }
+    state.deskFolds = { ...(state.deskFolds || {}), "fixture-notices": true };
+    render();
+    return;
+  }
+  const movePool = e.target.closest("[data-act=move-avg-pool]");
+  if (movePool) {
+    e.preventDefault();
+    const row = movePool.closest("[data-pool-player]");
+    const board = movePool.closest("[data-avg-pools]");
+    const to = movePool.dataset.to === "low" ? "low" : "high";
+    const list = board?.querySelector(`[data-pool-list="${to}"]`);
+    if (!row || !list) return;
+    const next = to === "high" ? "low" : "high";
+    movePool.dataset.to = next;
+    movePool.textContent = avgPoolMoveLabel(to);
+    list.appendChild(row);
+    syncAvgPools(board);
+    return;
+  }
+  const addTeam = e.target.closest("[data-act=add-team-card]");
+  if (addTeam) {
+    e.preventDefault();
+    addTeamCard(addTeam.closest("form"));
+    return;
+  }
+  const removeTeam = e.target.closest("[data-act=remove-team-card]");
+  if (removeTeam) {
+    e.preventDefault();
+    const form = removeTeam.closest("form");
+    removeTeam.closest("[data-team-card]")?.remove();
+    const board = form?.querySelector("[data-team-cards]");
+    if (board && !board.querySelector("[data-team-card]")) {
+      board.innerHTML = `<p class="text-sm text-muted" data-team-empty>No team cards yet. Add a blank team or make even teams.</p>`;
+    }
+    syncTeamForm(form);
+    return;
+  }
+  const addPool = e.target.closest("[data-act=add-pool]");
+  if (addPool) {
+    e.preventDefault();
+    const form = addPool.closest("form");
+    const list = form?.querySelector("[data-pool-builder-list]");
+    const sample = list?.querySelector("[data-pool]");
+    if (!list || !sample) return;
+    const next = sample.cloneNode(true);
+    const count = list.querySelectorAll("[data-pool]").length + 1;
+    const name = next.querySelector("[data-pool-name]");
+    if (name) {
+      name.value = `Pool ${count}`;
+      name.setAttribute("aria-label", `Pool ${count} name`);
+    }
+    next.querySelectorAll("[data-pool-league]").forEach((box) => {
+      box.checked = false;
+    });
+    list.appendChild(next);
+    syncTournamentForm(form);
+    return;
+  }
+  const removePool = e.target.closest("[data-act=remove-pool]");
+  if (removePool) {
+    e.preventDefault();
+    const form = removePool.closest("form");
+    if ((form?.querySelectorAll("[data-pool]") || []).length <= 2) {
+      window.alert("Keep at least two pools.");
+      return;
+    }
+    removePool.closest("[data-pool]")?.remove();
+    return;
+  }
+  const editTournament = e.target.closest("[data-act=edit-tournament]");
+  if (editTournament) {
+    e.preventDefault();
+    const id = Number(editTournament.dataset.id);
+    state.editingTournamentId = Number(state.editingTournamentId) === id ? null : id;
+    render();
+    return;
+  }
+  const editDivision = e.target.closest("[data-act=edit-division]");
+  if (editDivision) {
+    e.preventDefault();
+    const id = Number(editDivision.dataset.id);
+    state.editingDivisionId = Number(state.editingDivisionId) === id ? null : id;
+    const fold = editDivision.closest("[data-structure-id]");
+    if (fold) rememberStructureOpen(fold.getAttribute("data-structure-id"));
+    state.deskFolds = { ...(state.deskFolds || {}), regions: true };
+    await render();
+    document.querySelector(".structure-div-edit input")?.focus();
     return;
   }
   const pick = e.target.closest("[data-act=pick-result]");
@@ -2742,9 +5357,47 @@ document.addEventListener("input", (e) => {
   if (e.target.matches("textarea.news-body-input")) {
     refreshNewsPreview(e.target.closest("form"));
   }
+  const chatForm = e.target.closest("form[data-form=MATCHCHAT]");
+  if (chatForm && e.target.name === "body") {
+    state.chatDrafts = { ...(state.chatDrafts || {}), [chatForm.dataset.id]: e.target.value };
+  }
 });
 
 document.addEventListener("change", async (e) => {
+  const postField = e.target.closest('form[data-form="POSTTOURNAMENT"] input, form[data-form="POSTTOURNAMENT"] select');
+  if (postField) {
+    const form = postField.closest("form");
+    if (postField.matches("[data-pool-league]") && postField.checked) {
+      form.querySelectorAll("[data-pool-league]").forEach((other) => {
+        if (other !== postField && other.value === postField.value) other.checked = false;
+      });
+    }
+    syncTournamentForm(form);
+  }
+  const teamSlot = e.target.closest("[data-team-slot]");
+  if (teamSlot) syncTeamForm(teamSlot.closest("form"));
+  const fixtureWeek = e.target.closest("[data-act=fixture-week]");
+  if (fixtureWeek) {
+    const params = new URLSearchParams({ tab: "fixtures" });
+    if (fixtureWeek.value) params.set("week", fixtureWeek.value);
+    go(`/regionals/${fixtureWeek.dataset.slug}/leagues/${fixtureWeek.dataset.league}?${params}`);
+    return;
+  }
+  const overrideLeague = e.target.closest("[data-act=override-league]");
+  if (overrideLeague) {
+    state.overrideLeagueId = overrideLeague.value;
+    state.overrideFixtureId = null;
+    state.deskFolds = { ...(state.deskFolds || {}), "overwrite-stats": true };
+    render();
+    return;
+  }
+  const overrideMatch = e.target.closest("[data-act=override-match]");
+  if (overrideMatch) {
+    state.overrideFixtureId = Number(overrideMatch.value) || null;
+    state.deskFolds = { ...(state.deskFolds || {}), "overwrite-stats": true };
+    render();
+    return;
+  }
   const fixtureField = e.target.closest("[data-act=fixture-mode], [data-act=fixture-league]");
   if (fixtureField) {
     const form = fixtureField.closest("form");
@@ -2796,6 +5449,7 @@ document.addEventListener("submit", async (e) => {
   if (!form) return;
   e.preventDefault();
   const fd = Object.fromEntries(new FormData(form).entries());
+  if (e.submitter?.name && fd[e.submitter.name] == null) fd[e.submitter.name] = e.submitter.value;
   const kind = form.dataset.form;
   try {
     if (kind === "SIGN IN") {
@@ -2879,26 +5533,14 @@ document.addEventListener("submit", async (e) => {
       const image1 = draft[1];
       const image2 = draft[2];
       if (!image1 || !image2) throw new Error("Choose both screenshots and check the previews before submitting");
-      const d = await api(`/api/my-fixtures/${id}/screenshots`, { method: "POST", body: JSON.stringify({ image1, image2 }) });
+      await api(`/api/my-fixtures/${id}/screenshots`, { method: "POST", body: JSON.stringify({ image1, image2, ...fd }) });
       delete state.shotDrafts[id];
-      state.notice = "Both screenshots uploaded. Reading stats for admin review…";
-      render();
-      try {
-        const extracted = await ocrFixtureStats(d.fixture, [image1, image2]);
-        if (extracted && !extracted._empty) {
-          await api(`/api/my-fixtures/${id}/extracted-stats`, { method: "POST", body: JSON.stringify(extracted) });
-        }
-        if (hasNumericExtracted(extracted)) {
-          state.notice = "Stats extracted from the screenshots. A division admin will verify them before they count.";
-        } else {
-          state.notice = "Both screenshots uploaded. Could not auto-read every stat — a division admin can scan them again or enter them.";
-        }
-      } catch (err) {
-        state.notice = `Both screenshots uploaded. Could not auto-read the stats (${err.message}). A division admin can scan them or enter them.`;
-      }
+      state.notice = "Result submitted. The other player must verify these stats. After that an admin approves them onto the table.";
       render();
     } else if (kind === "SCANSTATS") {
       state.selectedResultId = Number(form.dataset.id);
+      state.overrideFixtureId = Number(form.dataset.id);
+      state.deskFolds = { ...(state.deskFolds || {}), "overwrite-stats": true };
       state.notice = "Scanning screenshots…";
       render();
       const overview = await api("/api/admin/overview");
@@ -2911,13 +5553,34 @@ document.addEventListener("submit", async (e) => {
       state.selectedResultId = fixture.id;
       state.notice = "Stats extracted. Check every number, then verify to add them to the table.";
       render();
+    } else if (kind === "MATCHCHAT") {
+      const text = String(fd.body || "").trim();
+      if (!text) throw new Error("Write a message first");
+      const data = await api(`/api/fixtures/${form.dataset.id}/chat`, { method: "POST", body: JSON.stringify({ body: text }) });
+      if (state.chatDrafts) delete state.chatDrafts[form.dataset.id];
+      state.chatOpen = Number(form.dataset.id);
+      state.chatPopup = data.chat;
+      state.chatPopupError = "";
+      consumeShownChats([data.chat]);
+      state.chatNotice = inThisMatch(data.chat)
+        ? "Message sent. Your opponent has been notified."
+        : "Message sent. Both players have been notified.";
+      render();
     } else if (kind === "PROPOSE") {
       await api(`/api/fixtures/${form.dataset.id}/propose`, { method: "POST", body: JSON.stringify({ ...fd, tz: BROWSER_TZ }) });
-      state.notice = "Date and time proposed. The visiting player must accept it before screenshots can be uploaded.";
+      state.notice = "Date and time proposed. The visiting player must accept it before the result can be submitted.";
       render();
     } else if (kind === "ACCEPTTIME") {
       await api(`/api/fixtures/${form.dataset.id}/accept-time`, { method: "POST", body: "{}" });
-      state.notice = "Kickoff time agreed. Either player can now upload both screenshots.";
+      state.notice = "Kickoff time agreed. Either player can now submit screenshots and stats.";
+      render();
+    } else if (kind === "VERIFYSTATS") {
+      await api(`/api/fixtures/${form.dataset.id}/verify-stats`, { method: "POST", body: "{}" });
+      state.notice = "Stats verified. A division admin will approve them onto the league table.";
+      render();
+    } else if (kind === "DISPUTESTATS") {
+      await api(`/api/fixtures/${form.dataset.id}/dispute-stats`, { method: "POST", body: JSON.stringify(fd) });
+      state.notice = "Result sent back. Either player can submit screenshots and stats again.";
       render();
     } else if (kind === "GENERATE" || (kind === "FIXTURES" && fd.mode !== "individual")) {
       const d = await api("/api/admin/fixtures/generate", { method: "POST", body: JSON.stringify(fd) });
@@ -2930,7 +5593,7 @@ document.addEventListener("submit", async (e) => {
     } else if (kind === "CONFIRM") {
       await api(`/api/admin/fixtures/${form.dataset.id}/result`, { method: "POST", body: JSON.stringify(fd) });
       state.selectedResultId = null;
-      state.notice = "Verified. League table updated.";
+      state.notice = "Approved. Match stats are now on the league table.";
       render();
     } else if (kind === "ASSIGN") {
       await api("/api/admin/assign-admin", { method: "POST", body: JSON.stringify(fd) });
@@ -3025,23 +5688,33 @@ document.addEventListener("submit", async (e) => {
       render();
     } else if (kind === "DROPLEAGUE") {
       const all = fd.leagueId === "all";
+      const injury = fd.intent === "injury";
       if (
         !window.confirm(
-          all
-            ? "Ask every admin and owner to withdraw you from all leagues? You stay in them until they confirm."
-            : "Ask every admin and owner to withdraw you from this league? You stay in it until they confirm."
+          injury
+            ? all
+              ? "Ask every admin and owner to place you on the injured list for all leagues? You stay in the division. Your fixtures become a vacancy once they confirm."
+              : "Ask every admin and owner to place you on the injured list for this league? You stay in the division. Your fixtures become a vacancy once they confirm."
+            : all
+              ? "Ask every admin and owner to withdraw you from all leagues? You stay in them until they confirm."
+              : "Ask every admin and owner to withdraw you from this league? You stay in it until they confirm."
         )
       ) {
         return;
       }
+      const requestKind = injury ? "injury" : "drop";
       const d = await api("/api/account/league-request", {
         method: "POST",
-        body: JSON.stringify(all ? { kind: "drop", scope: "all", note: fd.note } : { kind: "drop", leagueId: fd.leagueId, note: fd.note }),
+        body: JSON.stringify(all ? { kind: requestKind, scope: "all", note: fd.note } : { kind: requestKind, leagueId: fd.leagueId, note: fd.note }),
       });
       state.user = d.user;
-      state.notice = all
-        ? "Withdraw request sent to every admin and owner for all of your leagues."
-        : "Withdraw request sent to every admin and owner.";
+      state.notice = injury
+        ? all
+          ? "Injured-list request sent to every admin and owner for all of your leagues. You stay in the division until they confirm."
+          : "Injured-list request sent to every admin and owner. You stay in the division until they confirm."
+        : all
+          ? "Withdraw request sent to every admin and owner for all of your leagues."
+          : "Withdraw request sent to every admin and owner.";
       render();
     } else if (kind === "CANCELLEAGUE") {
       const d = await api("/api/account/league-request/cancel", { method: "POST", body: JSON.stringify({ id: fd.id }) });
@@ -3049,8 +5722,33 @@ document.addEventListener("submit", async (e) => {
       state.notice = "Request cancelled.";
       render();
     } else if (kind === "LEAGUERESOLVE") {
-      await api("/api/admin/league-requests/resolve", { method: "POST", body: JSON.stringify({ id: fd.id, action: fd.action }) });
-      state.notice = fd.action === "done" ? "Player dropped from the requested league(s)." : "Request dismissed.";
+      const d = await api("/api/admin/league-requests/resolve", { method: "POST", body: JSON.stringify({ id: fd.id, action: fd.action }) });
+      const byeCount = Number(d.byes) || 0;
+      const byeNote = `${byeCount} unplayed match${byeCount === 1 ? " is a bye" : "es are byes"}`;
+      state.notice =
+        fd.action === "done"
+          ? d.kind === "injury"
+            ? byeCount
+              ? `Placed on the injured list. Their fixtures are now a vacancy (${byeCount} unplayed). They stay in the division.`
+              : "Placed on the injured list. They stay in the division."
+            : byeCount
+              ? `Player dropped. ${byeNote} until someone is placed in that division.`
+              : "Player dropped from the requested league(s)."
+          : "Request dismissed.";
+      render();
+    } else if (kind === "INJURE") {
+      const d = await api("/api/admin/injury", { method: "POST", body: JSON.stringify(fd) });
+      const byeCount = Number(d.byes) || 0;
+      state.notice = byeCount
+        ? `Placed on the injured list. Their fixtures are now a vacancy (${byeCount} unplayed). They stay in the division.`
+        : "Placed on the injured list. They stay in the division.";
+      render();
+    } else if (kind === "CLEARINJURY") {
+      const d = await api("/api/admin/injury/clear", { method: "POST", body: JSON.stringify(fd) });
+      const restored = Number(d.restored) || 0;
+      state.notice = restored
+        ? `Returned from the injured list. ${restored} match${restored === 1 ? "" : "es"} restored.`
+        : "Returned from the injured list.";
       render();
     } else if (kind === "STAFFPROFILE") {
       const d = await api("/api/account/staff-profile", {
@@ -3067,9 +5765,34 @@ document.addEventListener("submit", async (e) => {
       render();
     } else if (kind === "NOTIFY") {
       const emailOn = form.querySelector('input[name="email"]')?.checked === true;
-      const d = await api("/api/account/notifications", { method: "POST", body: JSON.stringify({ email: emailOn }) });
+      const smsOn = form.querySelector('input[name="sms"]')?.checked === true;
+      const pushOn = form.querySelector('input[name="push"]')?.checked === true;
+      const d = await api("/api/account/notifications", { method: "POST", body: JSON.stringify({ email: emailOn, sms: smsOn, push: pushOn }) });
       state.user = d.user;
-      state.notice = emailOn ? "You'll get match emails." : "Match emails turned off.";
+      const parts = [];
+      if (emailOn) parts.push("email");
+      if (smsOn) parts.push("texts");
+      if (pushOn) parts.push("lock-screen alerts");
+      state.notice = parts.length ? `Saved. You'll get ${parts.join(", ")}.` : "Match alerts are off.";
+      if (smsOn && !d.user?.phoneVerifiedAt) state.notice += " Texts start after you verify your number.";
+      if (pushOn && !(Number(d.user?.pushDeviceCount) > 0)) state.notice += " Tap Enable alerts on this phone to register this browser.";
+      render();
+    } else if (kind === "PHONE") {
+      const d = await api("/api/account/phone", { method: "POST", body: JSON.stringify({ phone: fd.phone }) });
+      state.user = d.user;
+      state.notice = d.dev
+        ? "Number saved. Texting is not turned on yet, so no text was sent."
+        : "We texted you a 6-digit code. It expires in 10 minutes.";
+      render();
+    } else if (kind === "PHONEVERIFY") {
+      const d = await api("/api/account/phone/verify", { method: "POST", body: JSON.stringify({ code: fd.code }) });
+      state.user = d.user;
+      state.notice = "Phone number verified. You can turn on texts below.";
+      render();
+    } else if (kind === "PHONEREMOVE") {
+      const d = await api("/api/account/phone/remove", { method: "POST", body: "{}" });
+      state.user = d.user;
+      state.notice = "Phone number removed. Texts are off.";
       render();
     } else if (kind === "AVATAR") {
       const file = form.querySelector('input[type="file"]')?.files?.[0];
@@ -3084,48 +5807,101 @@ document.addEventListener("submit", async (e) => {
     } else if (kind === "PLACE") {
       const d = await api("/api/admin/place-player", { method: "POST", body: JSON.stringify(fd) });
       const titles = d.user?.leagueTitles || [];
-      state.notice =
-        (d.user?.regionalIds || []).length > 1 && !d.fullyPlaced
-          ? `Placed in ${titles[titles.length - 1] || "that league"}. They can still be placed in their other league.`
-          : "Player placed.";
+      const seat = d.filledSeat;
+      const placedIn = titles[titles.length - 1] || "that division";
+      const seatNote = takenSeatNote(seat);
+      if (seatNote) {
+        state.notice = `Placed in ${placedIn}. ${seatNote}`;
+      } else if ((d.user?.regionalIds || []).length > 1 && !d.fullyPlaced) {
+        state.notice = `Placed in ${placedIn}. They can still be placed in their other league.`;
+      } else {
+        state.notice = "Player placed.";
+      }
       render();
     } else if (kind === "ADD FIXTURE" || kind === "FIXTURE" || (kind === "FIXTURES" && fd.mode === "individual")) {
       await api("/api/admin/fixtures", { method: "POST", body: JSON.stringify(fd) });
-      state.notice = fd.skipVisitorAccept ? "Fixture created. Visitor accept is skipped for this match only." : "Fixture created.";
+      const bye = String(fd.homeId) === "bye" || String(fd.awayId) === "bye";
+      state.notice = bye
+        ? "Bye added for that week."
+        : fd.skipVisitorAccept
+          ? "Fixture created. Visitor accept is skipped for this match only."
+          : "Fixture created.";
+      render();
+    } else if (kind === "FIXTURENOTICE") {
+      const text = String(fd.text || "").trim();
+      await api(`/api/admin/fixtures/${form.dataset.id}/notice`, { method: "POST", body: JSON.stringify({ text }) });
+      const fold = form.closest("[data-notice-league-id]");
+      if (fold) {
+        const leagueId = Number(fold.getAttribute("data-notice-league-id"));
+        const cur = Array.isArray(state.noticeLeagueOpenIds) ? state.noticeLeagueOpenIds.map(Number) : [];
+        state.noticeLeagueOpenIds = [...new Set([...cur, leagueId])];
+      }
+      state.noticeFixtureId = text ? Number(form.dataset.id) : null;
+      state.deskFolds = { ...(state.deskFolds || {}), "fixture-notices": true };
+      state.notice = text ? "Fixture notice saved. Players can see it on that match." : "Fixture notice removed.";
       render();
     } else if (kind === "SKIPACCEPT") {
       await api(`/api/admin/fixtures/${form.dataset.id}/skip-accept`, { method: "POST", body: JSON.stringify(fd) });
+      state.deskFolds = { ...(state.deskFolds || {}), "manage-fixtures": true };
       state.notice = fd.skipVisitorAccept === "1" ? "Visitor accept skipped for this match only." : "Visitor accept is required again for this match.";
       render();
     } else if (kind === "ADDPLAYER") {
-      await api("/api/admin/create-player", { method: "POST", body: JSON.stringify(fd) });
-      state.notice = "Player added.";
+      const d = await api("/api/admin/create-player", { method: "POST", body: JSON.stringify(fd) });
+      const seat = d.filledSeat;
+      const seatNote = takenSeatNote(seat);
+      state.notice = seatNote ? `Player added. ${seatNote}` : "Player added.";
       render();
     } else if (kind === "UNPLACE") {
-      await api("/api/admin/unplace-player", { method: "POST", body: JSON.stringify(fd) });
-      state.notice = fd.leagueId ? "Player removed from that league." : "Player removed from their leagues.";
+      const d = await api("/api/admin/unplace-player", { method: "POST", body: JSON.stringify(fd) });
+      const byeCount = Number(d.byes) || 0;
+      const byeNote = byeCount
+        ? ` ${byeCount} unplayed match${byeCount === 1 ? " is a bye" : "es are byes"} until someone is placed in that division.`
+        : "";
+      state.notice = (fd.leagueId ? "Player removed from that league." : "Player removed from their leagues.") + byeNote;
       render();
     } else if (kind === "DELETEPLAYER") {
-      if (!window.confirm("Delete this player and all of their matches? This cannot be undone.")) return;
-      await api("/api/admin/delete-player", { method: "POST", body: JSON.stringify(fd) });
-      state.notice = "Player deleted.";
+      if (!window.confirm("Delete this player? Their unplayed matches become byes until someone else is placed in the division. This cannot be undone.")) return;
+      const d = await api("/api/admin/delete-player", { method: "POST", body: JSON.stringify(fd) });
+      const byeCount = Number(d.byes) || 0;
+      state.notice = byeCount
+        ? `Player deleted. ${byeCount} unplayed match${byeCount === 1 ? " is a bye" : "es are byes"} until someone is placed in that division.`
+        : "Player deleted.";
+      render();
+    } else if (kind === "DECLINESTATS") {
+      await api(`/api/admin/fixtures/${form.dataset.id}/decline-stats`, { method: "POST", body: JSON.stringify({ note: fd.note || "" }) });
+      state.selectedResultId = null;
+      state.notice = "Stats declined. That fixture now has a resubmit request.";
       render();
     } else if (kind === "OVERRIDE" || kind === "SAVE STATS") {
       await api(`/api/admin/fixtures/${form.dataset.id}/result`, { method: "POST", body: JSON.stringify(fd) });
+      state.overrideFixtureId = Number(form.dataset.id);
+      state.deskFolds = { ...(state.deskFolds || {}), "overwrite-stats": true };
       state.notice = "Match stats saved. Table updated.";
       render();
     } else if (kind === "CLEARRESULT") {
       await api(`/api/admin/fixtures/${form.dataset.id}/clear`, { method: "POST", body: "{}" });
+      state.overrideFixtureId = Number(form.dataset.id);
+      state.deskFolds = { ...(state.deskFolds || {}), "overwrite-stats": true };
       state.notice = "Result cleared.";
       render();
+    } else if (kind === "EDITFIXTURE") {
+      await api(`/api/admin/fixtures/${form.dataset.id}`, { method: "POST", body: JSON.stringify(fd) });
+      state.editingFixtureId = null;
+      state.deskFolds = { ...(state.deskFolds || {}), "manage-fixtures": true };
+      state.notice = "Fixture updated.";
+      render();
     } else if (kind === "DELETEFIXTURE") {
-      if (!window.confirm("Delete this match?")) return;
+      if (!window.confirm("Remove this match? This cannot be undone.")) return;
       await api(`/api/admin/fixtures/${form.dataset.id}/delete`, { method: "POST", body: "{}" });
+      if (Number(state.overrideFixtureId) === Number(form.dataset.id)) state.overrideFixtureId = null;
+      state.deskFolds = { ...(state.deskFolds || {}), "manage-fixtures": true, "overwrite-stats": deskFoldOpen("overwrite-stats") };
       state.notice = "Match deleted.";
       render();
     } else if (kind === "CLEARLEAGUE") {
       if (!window.confirm(`Delete all fixtures for the selected league${fd.season ? ` (season ${fd.season})` : ""}? This cannot be undone.`)) return;
       const res = await api("/api/admin/fixtures/clear-league", { method: "POST", body: JSON.stringify(fd) });
+      state.overrideFixtureId = null;
+      state.deskFolds = { ...(state.deskFolds || {}), "manage-fixtures": true };
       state.notice = `Removed ${res.removed} fixture${res.removed === 1 ? "" : "s"}.`;
       render();
     } else if (kind === "TESTEMAIL") {
@@ -3133,6 +5909,24 @@ document.addEventListener("submit", async (e) => {
       if (res.sent) state.notice = `Test email sent to ${res.to} via ${res.from}. Check your inbox (and spam).${res.warning ? ` Note: ${res.warning}` : ""}`;
       else if (res.dev) state.notice = "Email is NOT configured on the server (no EMAIL_API_KEY) — the message was only logged, not sent.";
       else state.notice = `Test email failed: ${res.error || "unknown error"} (from ${res.from}).${res.warning ? ` ${res.warning}` : ""}`;
+      render();
+    } else if (kind === "TESTSMS") {
+      const res = await api("/api/admin/notifications/test-sms", { method: "POST", body: "{}" });
+      if (res.sent) state.notice = `Test text sent from ${res.from}. Check your phone.`;
+      else if (res.dev) state.notice = "Texting is NOT configured on the server (Twilio env vars missing) — the message was only logged, not sent.";
+      else state.notice = res.error || "Test text failed.";
+      render();
+    } else if (kind === "TESTPUSH") {
+      let endpoint = "";
+      try {
+        endpoint = await currentPushEndpoint();
+      } catch {
+        endpoint = "";
+      }
+      const res = await api("/api/admin/notifications/test-push", { method: "POST", body: JSON.stringify({ endpoint }) });
+      if (res.sent) state.notice = "Test alert sent to this phone. Check the lock screen.";
+      else if (res.dev) state.notice = "Phone alerts are NOT configured on the server (no VAPID keys) — the alert was only logged, not sent.";
+      else state.notice = res.error || "Test alert failed.";
       render();
     } else if (kind === "PUBLISH" || kind === "NEWS") {
       await api("/api/admin/announcements", { method: "POST", body: JSON.stringify(fd) });
@@ -3170,12 +5964,180 @@ document.addEventListener("submit", async (e) => {
       await loadNavTree(true);
       const fold = form.closest("[data-structure-id]");
       if (fold) rememberStructureOpen(fold.getAttribute("data-structure-id"));
+      if (Number(state.editingDivisionId) === Number(form.dataset.id)) state.editingDivisionId = null;
       state.notice = "Division removed.";
+      render();
+    } else if (kind === "RENAMELEAGUE") {
+      const name = String(fd.name || "").trim();
+      await api("/api/admin/structure/leagues/update", { method: "POST", body: JSON.stringify({ id: form.dataset.id, name }) });
+      await loadNavTree(true);
+      const fold = form.closest("[data-structure-id]");
+      if (fold) rememberStructureOpen(fold.getAttribute("data-structure-id"));
+      state.deskFolds = { ...(state.deskFolds || {}), regions: true };
+      state.editingDivisionId = null;
+      state.notice = "Division renamed.";
       render();
     } else if (kind === "DELETENEWS") {
       if (!window.confirm("Delete this announcement? This cannot be undone.")) return;
       await api(`/api/admin/announcements/${form.dataset.id}/delete`, { method: "POST", body: "{}" });
       state.notice = "Announcement deleted.";
+      render();
+    } else if (kind === "POSTTOURNAMENT") {
+      const posted = await api("/api/admin/tournaments", { method: "POST", body: JSON.stringify(tournamentPostPayload(form, fd)) });
+      go(`/tournaments/${posted.tournament.id}`, "Tournament posted. Players can sign up from this page.");
+    } else if (kind === "EDITTOURNAMENT") {
+      await api(`/api/admin/tournaments/${form.dataset.id}/update`, { method: "POST", body: JSON.stringify({ ...fd, tz: BROWSER_TZ }) });
+      state.editingTournamentId = null;
+      state.error = "";
+      state.notice = "Tournament updated.";
+      render();
+    } else if (kind === "DELETETOURNAMENT") {
+      if (!window.confirm("Remove this tournament? Signups and the bracket will be deleted.")) return;
+      await api(`/api/admin/tournaments/${form.dataset.id}/delete`, { method: "POST", body: "{}" });
+      state.editingTournamentId = null;
+      go("/tournaments", "Tournament removed.");
+    } else if (kind === "TOURNAMENTSIGNUP") {
+      await api(`/api/tournaments/${form.dataset.id}/signup`, { method: "POST", body: "{}" });
+      state.error = "";
+      state.notice = "You're signed up.";
+      render();
+    } else if (kind === "TOURNAMENTWITHDRAW") {
+      if (!window.confirm("Leave this tournament?")) return;
+      await api(`/api/tournaments/${form.dataset.id}/withdraw`, { method: "POST", body: "{}" });
+      state.error = "";
+      state.notice = "You left the tournament.";
+      render();
+    } else if (kind === "TOURNAMENTPARTNER") {
+      const asked = await api(`/api/tournaments/${form.dataset.id}/partner`, { method: "POST", body: JSON.stringify(fd) });
+      state.error = "";
+      state.notice = asked.tournament?.me?.confirmedPartnerUserId ? "Partner confirmed." : "Partner request sent.";
+      render();
+    } else if (kind === "TOURNAMENTACCEPT") {
+      await api(`/api/tournaments/${form.dataset.id}/partner/accept`, { method: "POST", body: JSON.stringify(fd) });
+      state.error = "";
+      state.notice = "Partner confirmed.";
+      render();
+    } else if (kind === "TOURNAMENTDECLINE") {
+      await api(`/api/tournaments/${form.dataset.id}/partner/decline`, { method: "POST", body: JSON.stringify(fd) });
+      state.error = "";
+      state.notice = "Partner request declined.";
+      render();
+    } else if (kind === "TOURNAMENTUNPAIR") {
+      await api(`/api/tournaments/${form.dataset.id}/partner/clear`, { method: "POST", body: "{}" });
+      state.error = "";
+      state.notice = "Partner cleared.";
+      render();
+    } else if (kind === "TOURNAMENTTEAMS" || kind === "TOURNAMENTTEAMSCLEAR") {
+      const teams =
+        kind === "TOURNAMENTTEAMSCLEAR"
+          ? []
+          : [...form.querySelectorAll("[data-team-card]")].map((card) => ({
+              playerIds: [...card.querySelectorAll("[data-team-slot]")].map((select) => select.value).filter(Boolean),
+            }));
+      const savedTeams = await api(`/api/admin/tournaments/${form.dataset.id}/teams`, { method: "POST", body: JSON.stringify({ teams }) });
+      const bracketLive = Boolean(savedTeams.tournament?.bracket) || (savedTeams.tournament?.draws || []).length > 0;
+      state.error = "";
+      state.notice =
+        kind === "TOURNAMENTTEAMSCLEAR" ? "Team edits cleared." : bracketLive ? "Teams saved. The bracket now uses these teams." : "Teams saved.";
+      render();
+    } else if (kind === "TOURNAMENTPOOLS") {
+      const board = form.querySelector("[data-avg-pools]");
+      const ids = (side) => [...board.querySelectorAll(`[data-pool-list="${side}"] [data-pool-player]`)].map((row) => Number(row.dataset.userId));
+      const saved = await api(`/api/admin/tournaments/${form.dataset.id}/pools`, {
+        method: "POST",
+        body: JSON.stringify({ high: ids("high"), low: ids("low") }),
+      });
+      const pools = saved.tournament?.avgPools;
+      const again = !saved.needsRedraw
+        ? ""
+        : pools?.kind === "draw"
+          ? " Draw on the wheel again so the name draw uses these pools."
+          : saved.tournament?.status === "brackets"
+            ? " Regenerate the bracket so it uses these pools."
+            : " Make even teams again so the new pools are used.";
+      const cleared = saved.pairsCleared ? " A pair that crossed pools was cleared." : "";
+      state.error = "";
+      state.notice = `${pools?.even ? "Pools saved. They are even." : "Pools saved."}${again}${cleared}`;
+      render();
+    } else if (kind === "TOURNAMENTBALANCE" || kind === "TOURNAMENTDRAW") {
+      state.wheelHold = true;
+      try {
+        const path = kind === "TOURNAMENTDRAW" ? "draw" : "balance";
+        const balanced = await api(`/api/admin/tournaments/${form.dataset.id}/teams/${path}`, { method: "POST", body: "{}" });
+        state.wheelForcePlay = balanced.tournament?.wheel?.reveal?.id || null;
+        state.error = "";
+        state.notice = balanced.tournament?.wheel?.reveal
+          ? kind === "TOURNAMENTDRAW"
+            ? "The wheels are spinning in order. Each pair is one player from each side of the cutoff."
+            : "The wheel is spinning. It stops on each player. Highest averages are paired with the lowest."
+          : kind === "TOURNAMENTDRAW"
+            ? "Partners drawn."
+            : "Even teams saved.";
+        await render();
+      } finally {
+        state.wheelHold = false;
+      }
+    } else if (kind === "TOURNAMENTBRACKET") {
+      if (fd.replace === "1" && !window.confirm("Replace the current bracket and clear team edits? Teams go back to the automatic draw, and any switches are lost. This is blocked once a result is saved.")) return;
+      if (fd.replace !== "1") {
+        const teamForm = document.querySelector(`form[data-form="TOURNAMENTTEAMS"][data-id="${form.dataset.id}"]`);
+        if (teamForm?.querySelector("[data-team-card]")) {
+          const teams = [...teamForm.querySelectorAll("[data-team-card]")].map((card) => ({
+            playerIds: [...card.querySelectorAll("[data-team-slot]")].map((select) => select.value).filter(Boolean),
+          }));
+          await api(`/api/admin/tournaments/${form.dataset.id}/teams`, { method: "POST", body: JSON.stringify({ teams }) });
+        }
+      }
+      const drawn = await api(`/api/admin/tournaments/${form.dataset.id}/bracket`, {
+        method: "POST",
+        body: JSON.stringify({ replace: fd.replace === "1" }),
+      });
+      const left = Number(drawn.unpairedCount) || 0;
+      state.error = "";
+      state.notice = left
+        ? `Bracket generated. ${left} player${left === 1 ? " was" : "s were"} left out of the draw.`
+        : "Bracket generated.";
+      render();
+    } else if (kind === "TOURNAMENTSWAP") {
+      if (!fd.teamId || !fd.withTeamId) {
+        state.error = "Choose two teams to switch.";
+        render();
+        return;
+      }
+      if (fd.teamId === fd.withTeamId) {
+        state.error = "Choose two different teams.";
+        render();
+        return;
+      }
+      if (!window.confirm("Switch these two teams? They trade places in the bracket.")) return;
+      await api(`/api/admin/tournaments/${form.dataset.id}/bracket/swap`, {
+        method: "POST",
+        body: JSON.stringify({ teamId: fd.teamId, withTeamId: fd.withTeamId }),
+      });
+      state.error = "";
+      state.notice = "Teams switched. They traded places in the bracket.";
+      render();
+    } else if (kind === "TOURNAMENTRESULT") {
+      await api(`/api/admin/tournaments/${form.dataset.id}/matches/${form.dataset.match}`, { method: "POST", body: JSON.stringify(fd) });
+      state.error = "";
+      state.notice = "Result saved.";
+      render();
+    } else if (kind === "TOURNAMENTTHIRD") {
+      const body = { playerIds: [fd.playerA, fd.playerB] };
+      if (fd.poolId) body.poolId = fd.poolId;
+      await api(`/api/admin/tournaments/${form.dataset.id}/third-place`, { method: "POST", body: JSON.stringify(body) });
+      state.error = "";
+      state.notice = "3rd place saved. Both players share the 3rd step on the home podium for 48 hours.";
+      render();
+    } else if (kind === "TOURNAMENTTHIRDCLEAR") {
+      await api(`/api/admin/tournaments/${form.dataset.id}/third-place`, { method: "POST", body: JSON.stringify({ clear: true }) });
+      state.error = "";
+      state.notice = "3rd place cleared. The home podium follows the bracket again while its 48 hours are still open.";
+      render();
+    } else if (kind === "TOURNAMENTHOMEPODIUM") {
+      await api(`/api/admin/tournaments/${form.dataset.id}/home-podium`, { method: "POST", body: "{}" });
+      state.error = "";
+      state.notice = "Winners removed from the Home page. This tournament page still shows the winner.";
       render();
     }
   } catch (err) {
@@ -3184,7 +6146,112 @@ document.addEventListener("submit", async (e) => {
   }
 });
 
+function matchAlertsPanel(u, pushReady) {
+  const phone = u.phone || "";
+  const verified = Boolean(u.phoneVerifiedAt);
+  const phoneState = !phone ? "No number saved." : verified ? `${phone} is verified.` : `${phone} is not verified yet.`;
+  const devices = Number(u.pushDeviceCount) || 0;
+  const deviceLine = devices
+    ? `${devices} phone${devices === 1 ? " is" : "s are"} registered for lock-screen alerts.`
+    : "No phone is registered for lock-screen alerts yet.";
+  return `<h2 class="text-lg font-bold">Match notifications</h2>
+        <p class="mt-1 text-sm text-muted">Get a message when you have a new match, when one falls in the next week, about 30 minutes before an agreed kickoff, when your opponent writes in the arrange chat, and when you need to confirm stats or resubmit stats that were incorrect.</p>
+        <form class="mt-4 space-y-3" data-form="NOTIFY">
+          <label class="check-row"><input type="checkbox" name="email" ${u.notifyPrefs?.email === false ? "" : "checked"}> Email me about upcoming matches, arrange-chat messages, and stats to confirm or resubmit</label>
+          <label class="check-row"><input type="checkbox" name="sms" ${u.notifyPrefs?.sms ? "checked" : ""}> Text me about upcoming matches, arrange-chat messages, and stats to confirm or resubmit</label>
+          <p class="text-xs text-muted">Texts start after the number is verified.</p>
+          <label class="check-row"><input type="checkbox" name="push" ${u.notifyPrefs?.push ? "checked" : ""}> Send lock-screen alerts on phones where I turned them on</label>
+          <button class="btn-gold">SAVE PREFERENCES</button>
+        </form>
+        <form class="mt-6 space-y-3" data-form="PHONE">
+          <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Phone number</label>
+          <input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+447911123456" value="${esc(phone)}">
+          <p class="text-sm ${verified ? "gold" : "text-muted"}">${esc(phoneState)}</p>
+          <button class="btn-gold">Save &amp; text me a code</button>
+        </form>
+        ${
+          phone && !verified
+            ? `<form class="mt-4 space-y-3" data-form="PHONEVERIFY">
+          <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Code</label>
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code">
+          <button class="btn-gold">Verify</button>
+        </form>`
+            : ""
+        }
+        ${phone ? `<form class="mt-3" data-form="PHONEREMOVE"><button class="btn-ghost" type="submit">Remove number</button></form>` : ""}
+        <div class="mt-6 space-y-3 border-t border-white/10 pt-5">
+          <p class="text-sm text-muted">On iPhone, add the site to the Home Screen first (Share → Add to Home Screen), then open the league from that icon and tap Enable alerts.</p>
+          <p class="text-sm text-muted">${esc(deviceLine)}</p>
+          ${pushReady ? "" : `<p class="text-sm text-muted">Lock-screen alerts are not turned on yet.</p>`}
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn-gold" data-act="push-enable">Enable alerts on this phone</button>
+            <button type="button" class="btn-ghost" data-act="push-stop">Stop alerts on this phone</button>
+          </div>
+        </div>`;
+}
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function registerAlertsWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+async function currentPushEndpoint() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return "";
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  return sub?.endpoint || "";
+}
+function iosNeedsHomeScreen() {
+  const ua = navigator.userAgent || "";
+  const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  return ios && !standalone;
+}
+async function enableThisPhoneAlerts() {
+  if (iosNeedsHomeScreen()) {
+    throw new Error("On iPhone, add the site to the Home Screen first (Share → Add to Home Screen), then open the league from that icon and tap Enable alerts.");
+  }
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    throw new Error("This browser cannot show lock-screen alerts.");
+  }
+  const cfg = await api("/api/account/push/config");
+  if (!cfg.configured || !cfg.publicKey) throw new Error("Phone alerts are not turned on yet.");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Alerts stay off until you allow notifications.");
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(cfg.publicKey),
+  });
+  const d = await api("/api/account/push", { method: "POST", body: JSON.stringify(sub.toJSON()) });
+  state.user = d.user;
+  state.error = "";
+  state.notice = "Alerts are on for this phone.";
+  render();
+}
+async function stopThisPhoneAlerts() {
+  let endpoint = "";
+  if ("serviceWorker" in navigator) {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    endpoint = sub?.endpoint || "";
+    if (sub) await sub.unsubscribe();
+  }
+  if (!endpoint) throw new Error("This phone was not registered for alerts.");
+  const d = await api("/api/account/push/remove", { method: "POST", body: JSON.stringify({ endpoint }) });
+  state.user = d.user;
+  state.error = "";
+  state.notice = "Alerts are off on this phone.";
+  render();
+}
 async function boot() {
+  registerAlertsWorker();
   const hadJsToken = Boolean(token());
   const remembered = wantsRemember() || Boolean((() => {
     try {
