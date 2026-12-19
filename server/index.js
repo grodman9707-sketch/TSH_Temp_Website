@@ -64,8 +64,10 @@ import {
   connectionForPlayer,
   ensureDartcounterCollections,
   publicDartcounter,
+  syncAllConnectedPlayers,
   syncPlayerBatch,
 } from "./dartcounterSync.js";
+import { cronSecretConfigured, cronSecretFrom, cronSecretValid, summarizeSyncResults } from "./cronHourly.js";
 import {
   acceptPartner,
   balanceTournamentTeams,
@@ -2950,6 +2952,29 @@ async function handleApi(req, res, url) {
     });
   }
   if (handleTournamentRoutes(res, db, user, method, p, body)) return;
+  if (p === "/api/cron/dartcounter-sync") {
+    if (method !== "POST") return json(res, 405, { ok: false, error: "POST required" });
+    if (!cronSecretConfigured()) {
+      return json(res, 503, { ok: false, error: "CRON_SECRET is not set on the web service." });
+    }
+    if (!cronSecretValid(cronSecretFrom(req))) {
+      return json(res, 401, { ok: false, error: "Invalid cron secret" });
+    }
+    ensureDartcounterCollections(db);
+    let results;
+    try {
+      results = await syncAllConnectedPlayers(db);
+    } catch (err) {
+      console.error("DartCounter cron failed:", err?.code || err?.message || "error");
+      return json(res, 500, { ok: false, error: "DartCounter cron failed" });
+    }
+    writeDb(db);
+    const summary = summarizeSyncResults(results);
+    console.log(
+      `DartCounter cron finished: players=${summary.players} imported=${summary.imported} updated=${summary.updated} skipped=${summary.skipped} needs_reconnect=${summary.needsReconnect}`
+    );
+    return json(res, 200, { ok: true, ...summary });
+  }
   if (method === "GET" && p === "/api/ticker") return json(res, 200, await getPdcTicker(), { "Cache-Control": "public, max-age=60" });
   if ((method === "GET" || method === "HEAD") && (p === "/api/export" || p.startsWith("/api/export/"))) {
     const provided = sheetsApiKeyFrom(req, url);
