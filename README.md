@@ -23,6 +23,8 @@ The server does not load `.env` files by itself. Set variables in your shell or 
 | Name | Required | Purpose |
 |---|---|---|
 | `TOKEN_ENCRYPTION_KEY` | Yes (DartCounter) | 64-character hex string (32 bytes). Encrypts DartCounter access tokens with AES-256-GCM. The process exits at startup if this is missing in production/Railway (or on a normal local start). |
+| `CRON_SECRET` | No | Shared secret for `POST /api/cron/dartcounter-sync`. Required on both the web service and the hourly cron service. |
+| `SYNC_URL` | No | Cron-only. Full URL of the live sync route, including `https://`. |
 | `PORT` | No | Listen port (default `5173`) |
 | `HOST` | No | Listen host (default `0.0.0.0`) |
 | `DATA_DIR` | No | Directory for `db.json`, sessions, uploads. Railway volume should be `/data`. |
@@ -40,13 +42,15 @@ Never commit `.env`. DartCounter passwords are used once for login and are not s
 
 Logged-in players open **DartCounter** in the nav, enter their DartCounter email and password, then **Check agreed matches**. The site records a game only when it is 501 best of 9, between the two players on an agreed league fixture, and it was played on that agreed date. Other DartCounter games are ignored. League table results still use screenshot upload and admin verify.
 
-Nightly/all-player sync (Railway cron start command):
+Hourly/all-player sync on Railway cannot run `node scripts/sync.js` on a second service: the live `db.json` sits on the web service volume, and a volume can attach to only one service. Use a cron service whose start command is:
 
 ```bash
-node scripts/sync.js
+node scripts/cron-hourly.js
 ```
 
-That script syncs every connected player and exits.
+That script `POST`s the web service at `SYNC_URL` with `Authorization: Bearer $CRON_SECRET`, then exits. `SYNC_URL` must be a full URL, for example `https://tshdartsleague.up.railway.app/api/cron/dartcounter-sync`. Set the same `CRON_SECRET` on the web service and the cron service. The website then syncs every connected player and writes the live data file.
+
+`node scripts/sync.js` still syncs every connected player against a local `db.json` and exits.
 
 ## Tests
 
@@ -56,6 +60,7 @@ No test runner package. Run scripts directly:
 node server/tokenCrypto.test.js
 node server/dartcounterStats.test.js
 node server/dartcounterSync.test.js
+node server/cron-hourly.test.js
 node server/app-js-syntax.test.js
 ```
 
