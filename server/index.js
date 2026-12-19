@@ -2963,7 +2963,7 @@ async function handleApi(req, res, url) {
     ensureDartcounterCollections(db);
     let results;
     try {
-      results = await syncAllConnectedPlayers(db);
+      results = await syncAllConnectedPlayers(db, { maxBatchesPerPlayer: 1 });
     } catch (err) {
       console.error("DartCounter cron failed:", err?.code || err?.message || "error");
       return json(res, 500, { ok: false, error: "DartCounter cron failed" });

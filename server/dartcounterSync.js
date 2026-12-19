@@ -337,15 +337,16 @@ export async function syncPlayerBatch(db, playerId, { fetchImpl, now = new Date(
   }
 }
 
-export async function syncAllConnectedPlayers(db, { fetchImpl, now = new Date(), batchSize = DEFAULT_BATCH } = {}) {
+export async function syncAllConnectedPlayers(db, { fetchImpl, now = new Date(), batchSize = DEFAULT_BATCH, maxBatchesPerPlayer = 500 } = {}) {
   ensureDartcounterCollections(db);
   const results = [];
   const players = db.dartcounterConnections.filter((c) => c.status === "active");
+  const maxBatches = Math.max(1, Number(maxBatchesPerPlayer) || 1);
   for (const connection of players) {
     let guard = 0;
     const totals = { playerId: connection.playerId, imported: 0, updated: 0, skipped: 0, needsReconnect: false, error: "" };
     try {
-      while (guard < 500) {
+      while (guard < maxBatches) {
         guard += 1;
         const last = await syncPlayerBatch(db, connection.playerId, { fetchImpl, now, batchSize });
         totals.imported += last.imported || 0;

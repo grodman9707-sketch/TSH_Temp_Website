@@ -223,6 +223,36 @@ mixed.dartcounterConnections[1].status = "needs_reconnect";
 const all = await syncAllConnectedPlayers(mixed, { fetchImpl: listThenDetail, now: new Date("2026-04-01T20:00:00.000Z") });
 check("cron skips players who need reconnect", all.length === 1 && all[0].playerId === 1 && all[0].imported === 1);
 
+let boundedDetails = 0;
+const boundedFetch = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) {
+    boundedDetails += 1;
+    return { status: 200, body: boundedDetails === 1 ? leagueDetail({ awayId: 99 }) : hit };
+  }
+  return {
+    status: 200,
+    body: {
+      data: [
+        { id: "miss", created_at: "2026-04-01T18:00:00.000Z" },
+        { id: "100", created_at: "2026-04-01T18:30:00.000Z" },
+      ],
+      last_page: 1,
+    },
+  };
+});
+const bounded = baseDb();
+bounded.dartcounterConnections[1].status = "needs_reconnect";
+const boundedPass = await syncAllConnectedPlayers(bounded, {
+  fetchImpl: boundedFetch,
+  now: new Date("2026-04-01T20:00:00.000Z"),
+  batchSize: 1,
+  maxBatchesPerPlayer: 1,
+});
+check(
+  "bounded cron pass leaves remaining DartCounter work queued",
+  boundedPass[0].imported === 0 && boundedPass[0].skipped === 1 && bounded.dartcounterConnections[0].syncQueue[0]?.offset === 1 && !bounded.fixtures[0].dartcounter
+);
+
 let listPages = 0;
 const paged = mockFetch(({ url }) => {
   if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: hit };
