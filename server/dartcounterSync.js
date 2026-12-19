@@ -79,11 +79,20 @@ export function shiftIsoDate(iso, days) {
   return dt.toISOString().slice(0, 10);
 }
 
-export function agreedDateOf(fixture) {
-  const agreed = fixture?.scheduleStatus === "agreed" || fixture?.skipVisitorAccept === true;
-  if (!agreed) return "";
-  const date = String(fixture?.date || "").slice(0, 10);
+function isoDay(value) {
+  const date = String(value || "").slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+}
+
+export function agreedDateOf(fixture) {
+  const skipAccept = fixture?.skipVisitorAccept === true;
+  const agreed = fixture?.scheduleStatus === "agreed" || skipAccept;
+  if (!agreed) return "";
+  const proposed = isoDay(fixture?.proposedDate);
+  // Skip-accept matches can be played on the proposed day while fixture.date
+  // is still the week start, because visitor accept never copies the date over.
+  if (skipAccept && fixture?.scheduleStatus !== "agreed") return proposed;
+  return isoDay(fixture?.date) || proposed;
 }
 
 function detailUsers(detail) {

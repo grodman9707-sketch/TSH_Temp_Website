@@ -1,6 +1,6 @@
 // League-fixture DartCounter sync. Run: `node server/dartcounterSync.test.js`
 import { encryptToken } from "./tokenCrypto.js";
-import { detailMatchesFixture, isLeagueFormat, syncAllConnectedPlayers, syncPlayerBatch } from "./dartcounterSync.js";
+import { agreedDateOf, detailMatchesFixture, isLeagueFormat, syncAllConnectedPlayers, syncPlayerBatch } from "./dartcounterSync.js";
 
 process.env.TOKEN_ENCRYPTION_KEY = "d".repeat(64);
 
@@ -149,6 +149,60 @@ const proposedFetch = mockFetch(() => {
 });
 const notAgreed = await syncPlayerBatch(proposed, 1, { fetchImpl: proposedFetch, now: new Date("2026-04-01T20:00:00.000Z") });
 check("a proposed time is not checked", notAgreed.imported === 0 && proposedCalls === 0);
+
+check(
+  "skip-accept uses the proposed play date while fixture.date is still the week start",
+  agreedDateOf({
+    scheduleStatus: "proposed",
+    skipVisitorAccept: true,
+    date: "2026-12-14",
+    proposedDate: "2026-12-18",
+  }) === "2026-12-18"
+);
+check(
+  "skip-accept without a proposed date is not treated as the week start",
+  agreedDateOf({
+    scheduleStatus: null,
+    skipVisitorAccept: true,
+    date: "2026-12-14",
+    proposedDate: "",
+  }) === ""
+);
+check(
+  "an agreed fixture still uses the stored match date",
+  agreedDateOf({
+    scheduleStatus: "agreed",
+    skipVisitorAccept: false,
+    date: "2026-12-18",
+    proposedDate: "2026-12-18",
+  }) === "2026-12-18"
+);
+
+const skipAccept = baseDb();
+skipAccept.fixtures[0] = {
+  ...skipAccept.fixtures[0],
+  scheduleStatus: "proposed",
+  skipVisitorAccept: true,
+  date: "2026-03-30",
+  proposedDate: "2026-04-01",
+  proposedTz: "America/New_York",
+  startAt: "2026-04-02T00:00:00.000Z",
+};
+const skipHit = leagueDetail({ finished: "2026-04-02T00:30:00.000Z" });
+let skipListedFrom = "";
+const skipFetch = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: skipHit };
+  skipListedFrom = new URL(url).searchParams.get("from_date") || "";
+  return { status: 200, body: { data: [{ id: "100", created_at: "2026-04-02T00:30:00.000Z" }], last_page: 1 } };
+});
+const skipSynced = await syncPlayerBatch(skipAccept, 1, {
+  fetchImpl: skipFetch,
+  now: new Date("2026-04-02T01:00:00.000Z"),
+});
+check(
+  "skip-accept sync looks up the proposed play date",
+  skipListedFrom === "2026-03-31" && skipSynced.imported === 1 && skipAccept.fixtures[0].dartcounter?.agreedDate === "2026-04-01"
+);
 
 const named = baseDb();
 named.dartcounterConnections = named.dartcounterConnections.filter((c) => c.playerId === 1);
