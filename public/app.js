@@ -27,6 +27,7 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const state = {
   path: location.pathname,
   user: null,
+  dartcounterSignIn: false,
   menu: false,
   navTree: null,
   data: {},
@@ -1167,7 +1168,8 @@ function layout(inner, { arena = false, home = false } = {}) {
     ["/about", "About Us"],
   ];
   if (state.user) {
-    links.push(["/dashboard", "Dashboard"], ["/my-matches", "My Matches"], ["/dartcounter", "DartCounter"]);
+    links.push(["/dashboard", "Dashboard"], ["/my-matches", "My Matches"]);
+    if (state.dartcounterSignIn) links.push(["/dartcounter", "DartCounter"]);
     if (isStaff()) links.push(["/admin", "Admin"]);
   }
   return `
@@ -1373,6 +1375,7 @@ async function loadLeagueNotice() {
   try {
     const d = await api("/api/content");
     state.leagueNotice = d.notice?.title ? d.notice : null;
+    state.dartcounterSignIn = d.dartcounterSignIn === true;
   } catch {
     state.leagueNotice = state.leagueNotice || null;
   }
@@ -2404,7 +2407,9 @@ async function pageDashboard() {
       </div>
       <a href="/my-matches" class="mt-6 inline-block text-sm font-bold tracking-widest gold">OPEN MY MATCHES →</a>
       ${
-        u.dartcounter?.status === "needs_reconnect"
+        !state.dartcounterSignIn
+          ? ""
+          : u.dartcounter?.status === "needs_reconnect"
           ? panel(
               `<div class="text-xs tracking-widest gold">DARTCOUNTER</div>
                <p class="mt-2 text-sm text-muted">Your DartCounter login expired. Reconnect to keep importing match stats.</p>
@@ -4964,6 +4969,10 @@ async function render() {
     }
     await loadNavTree();
     await loadLeagueNotice();
+    if (route[0] === "dartcounter" && !state.dartcounterSignIn) {
+      go("/my-matches");
+      return;
+    }
     await loadNewsMeta();
     await loadTournamentBubble();
     await loadChatNotices();

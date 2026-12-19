@@ -68,6 +68,7 @@ import {
   syncAllConnectedPlayers,
   syncPlayerBatch,
 } from "./dartcounterSync.js";
+import { dartcounterHoldError, dartcounterSignInOpen } from "./dartcounterHold.js";
 import { cronSecretConfigured, cronSecretFrom, cronSecretValid, summarizeSyncResults } from "./cronHourly.js";
 import {
   acceptPartner,
@@ -2930,7 +2931,13 @@ async function handleApi(req, res, url) {
   const body = method === "GET" || method === "HEAD" || method === "OPTIONS" ? {} : await readBody(req);
 
   if (method === "GET" && p === "/api/content") {
-    return json(res, 200, { ok: true, content: db.content, league: db.league, notice: holidayHoldNotice() });
+    return json(res, 200, {
+      ok: true,
+      content: db.content,
+      league: db.league,
+      notice: holidayHoldNotice(),
+      dartcounterSignIn: dartcounterSignInOpen(db),
+    });
   }
   if (method === "GET" && p === "/api/rules") return json(res, 200, { ok: true, ...leagueRules });
   if (method === "GET" && p === "/api/about") return json(res, 200, { ok: true, ...aboutContent });
@@ -2968,6 +2975,10 @@ async function handleApi(req, res, url) {
       return json(res, 401, { ok: false, error: "Invalid cron secret" });
     }
     ensureDartcounterCollections(db);
+    if (!dartcounterSignInOpen(db)) {
+      console.log("DartCounter cron paused until the end of season 2");
+      return json(res, 200, { ok: true, paused: true, players: 0, imported: 0, updated: 0, skipped: 0, needsReconnect: 0 });
+    }
     let results;
     try {
       results = await syncAllConnectedPlayers(db);
@@ -3301,6 +3312,8 @@ async function handleApi(req, res, url) {
 
   if (method === "POST" && p === "/api/dartcounter/connect") {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const held = dartcounterHoldError(db);
+    if (held) return json(res, 403, { ok: false, error: held });
     const login = String(body.email || body.login || "").trim();
     const password = String(body.password || "");
     if (!login || !password) return json(res, 400, { ok: false, error: "DartCounter email and password are required" });
@@ -3361,6 +3374,8 @@ async function handleApi(req, res, url) {
 
   if (method === "POST" && p === "/api/dartcounter/sync") {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const held = dartcounterHoldError(db);
+    if (held) return json(res, 403, { ok: false, error: held });
     let result;
     try {
       result = await syncPlayerBatch(db, user.id, { batchSize: 5 });
