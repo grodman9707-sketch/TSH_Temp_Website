@@ -10,6 +10,7 @@ import { giveHarleyWeekOneToJamie } from "./harleyWeekOne.js";
 import { alignLaggingDivisionWeeks } from "./fixtureCalendar.js";
 import {
   applyHolidayHold,
+  applyHolidayHoldCatchUp,
   holidayHoldNotice,
   holidayPlayError,
   isHolidayHoldDate,
@@ -2223,10 +2224,16 @@ function migrate(db) {
     if (setStructureFlag(db, "weekGridAligned")) changed = true;
   }
   // One pass, after the week grid is aligned: unplayed rounds on or after
-  // December 21, 2026 slide forward so the next league week is January 4, 2027.
+  // December 20, 2026 slide forward so the next league week is January 4, 2027.
   if (!structureState(db).holidayHold2026) {
     if (applyHolidayHold(db.fixtures)) changed = true;
     if (setStructureFlag(db, "holidayHold2026")) changed = true;
+  }
+  // The first hold started on December 21. Catch any unplayed week or kickoff
+  // still sitting on December 20, without moving weeks already on January 4.
+  if (!structureState(db).holidayHold2026From20) {
+    if (applyHolidayHoldCatchUp(db.fixtures)) changed = true;
+    if (setStructureFlag(db, "holidayHold2026From20")) changed = true;
   }
   if (syncInjuryVacancies(db)) changed = true;
   if (awardDueByeWins(db)) changed = true;

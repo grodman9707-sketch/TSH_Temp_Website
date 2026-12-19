@@ -13,6 +13,7 @@ import {
   sundayStartGmt,
 } from "./fixtureRelease.js";
 import { runDueNotifications } from "./notifications.js";
+import { skipHolidayHoldDate } from "./holidayHold.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -181,6 +182,8 @@ try {
   const now = new Date();
   const thisSunday = utcYmd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - now.getUTCDay())));
   const nextSunday = addUtcDays(thisSunday, 7);
+  const nextWeekStart = skipHolidayHoldDate(nextSunday);
+  const nextReleaseSunday = sundayStartGmt(nextWeekStart)?.toISOString().slice(0, 10) || nextSunday;
 
   const generated = await api(port, "/api/admin/fixtures/generate", {
     method: "POST",
@@ -197,14 +200,14 @@ try {
   check("season has more than one week", weeks.length >= 2);
 
   const liveIds = new Set((generated.data.fixtures || []).filter((f) => f.weekStart === thisSunday).map((f) => f.id));
-  const nextIds = new Set((generated.data.fixtures || []).filter((f) => f.weekStart === nextSunday).map((f) => f.id));
+  const nextIds = new Set((generated.data.fixtures || []).filter((f) => f.weekStart === nextWeekStart).map((f) => f.id));
   check("this week and next week both exist", liveIds.size >= 1 && nextIds.size >= 1);
 
   const league = await api(port, "/api/leagues/9");
   const leagueIds = new Set((league.data.fixtures || []).map((f) => f.id));
   check("public league list includes this week's fixtures", [...liveIds].every((id) => leagueIds.has(id)));
   check("public league list hides next week's fixtures", [...nextIds].every((id) => !leagueIds.has(id)));
-  check("public league reports the next Sunday drop", (league.data.nextFixtureReleaseAt || "").startsWith(`${nextSunday}T00:00:00`));
+  check("public league reports the next Sunday drop", (league.data.nextFixtureReleaseAt || "").startsWith(`${nextReleaseSunday}T00:00:00`));
 
   const liveFix = (generated.data.fixtures || []).find((f) => liveIds.has(f.id));
   const livePlayer = players.find((p) => p.id === liveFix.homeId);
@@ -215,7 +218,7 @@ try {
   const mineDrop = mine.data.nextFixtureReleaseAt || "";
   check(
     "my-fixtures reports a future Sunday drop",
-    mineDrop.endsWith("T00:00:00.000Z") && mineDrop >= `${nextSunday}T00:00:00.000Z`
+    mineDrop.endsWith("T00:00:00.000Z") && mineDrop >= `${nextReleaseSunday}T00:00:00.000Z`
   );
 
   const profile = await api(port, `/api/player/${livePlayer.id}`);
@@ -234,7 +237,7 @@ try {
   const propose = await api(port, `/api/fixtures/${hiddenId}/propose`, {
     method: "POST",
     token: homePlayer.token,
-    body: { date: nextSunday, time: "19:00", tz: "UTC" },
+    body: { date: nextWeekStart, time: "19:00", tz: "UTC" },
   });
   check("players cannot propose a time on an unreleased fixture", propose.status === 404);
 
