@@ -1,5 +1,5 @@
 // Unit tests for DartCounter stat calculations. Run: `node server/dartcounterStats.test.js`
-import { aggregateMatchStats, statsFromMatchDetail } from "./dartcounterStats.js";
+import { aggregateMatchStats, legWinsFromDetail, statsFromMatchDetail } from "./dartcounterStats.js";
 
 let failures = 0;
 function check(name, cond) {
@@ -77,6 +77,32 @@ check("empty match is zeroed", empty.oneEighties === 0 && empty.threeDartAvg ===
 const combined = aggregateMatchStats([{ stats }, { stats }]);
 check("aggregate sums 180s", combined.oneEighties === 4);
 check("aggregate keeps max highest score", combined.highestScore === 180);
+
+const apiDetail = {
+  users: [
+    { id: 11, user_id: 42, total_score_legs: 5, result: "won" },
+    { id: 12, user_id: 99, total_score_legs: 3, result: "lost" },
+  ],
+  legs: [
+    {
+      winner_id: 11,
+      turns: [{ match_user_id: 11, total_score: 141, remaining_score: 0, throws: [] }],
+    },
+  ],
+};
+check("reads DartCounter total_score_legs", legWinsFromDetail(apiDetail, 42) === 5 && legWinsFromDetail(apiDetail, 99) === 3);
+check("reads remaining_score when totalling a checkout", statsFromMatchDetail({
+  settings: { start_score: 501 },
+  legs: [{
+    users: [{
+      user_id: 42,
+      turns: [
+        { total_score: 461, remaining_score: 40, throws: [] },
+        { total_score: 40, remaining_score: 0, throws: [{ number: 20, multiplier: 2 }] },
+      ],
+    }],
+  }],
+}, 42).checkoutHits === 1);
 
 if (failures) {
   console.error(`${failures} dartcounter stats test(s) failed`);

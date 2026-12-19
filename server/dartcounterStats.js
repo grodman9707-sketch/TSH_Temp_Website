@@ -7,6 +7,33 @@ function sameUser(a, b) {
   return String(a ?? "") === String(b ?? "");
 }
 
+export function turnRemaining(turn) {
+  if (turn?.remaining_score != null && turn.remaining_score !== "") {
+    const n = Number(turn.remaining_score);
+    if (Number.isFinite(n)) return n;
+  }
+  if (turn?.remaining != null && turn.remaining !== "") {
+    const n = Number(turn.remaining);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function matchUserFor(detail, dcUserId) {
+  const users = Array.isArray(detail?.users) ? detail.users : [];
+  return users.find((u) => sameUser(u?.user_id, dcUserId) || sameUser(u?.id, dcUserId)) || null;
+}
+
+function legPlayer(leg, dcUserId) {
+  const users = Array.isArray(leg?.users) ? leg.users : [];
+  const nested = users.find((u) => sameUser(u?.user_id, dcUserId) || sameUser(u?.id, dcUserId));
+  if (nested) return nested;
+  const turns = Array.isArray(leg?.turns) ? leg.turns : [];
+  const mine = turns.filter((turn) => sameUser(turn?.match_user_id, dcUserId) || sameUser(turn?.user_id, dcUserId));
+  if (!mine.length) return null;
+  return { user_id: dcUserId, turns: mine };
+}
+
 function throwsForTurn(turn) {
   return Array.isArray(turn?.throws) ? turn.throws : [];
 }
@@ -43,8 +70,7 @@ export function statsFromMatchDetail(detail, dcUserId) {
   const legs = Array.isArray(detail?.legs) ? detail.legs : [];
 
   for (const leg of legs) {
-    const users = Array.isArray(leg?.users) ? leg.users : [];
-    const me = users.find((u) => sameUser(u?.user_id, dcUserId));
+    const me = legPlayer(leg, dcUserId);
     if (!me) continue;
 
     out.legsWon += asNumber(me.legs_won);
@@ -54,7 +80,8 @@ export function statsFromMatchDetail(detail, dcUserId) {
     for (let i = 0; i < turns.length; i += 1) {
       const turn = turns[i] || {};
       const total = asNumber(turn.total_score);
-      const remainingAfter = Number.isFinite(Number(turn.remaining)) ? Number(turn.remaining) : remainingBefore - total;
+      const recordedRemaining = turnRemaining(turn);
+      const remainingAfter = recordedRemaining != null ? recordedRemaining : remainingBefore - total;
 
       if (total === 180) out.oneEighties += 1;
       if (total >= 140) out.scores140 += 1;
@@ -90,6 +117,7 @@ export function statsFromMatchDetail(detail, dcUserId) {
   out.firstNineAvg = out.firstNineTurns ? out.firstNineSum / out.firstNineTurns : 0;
   out.checkoutPercent = out.checkoutAttempts ? (out.checkoutHits / out.checkoutAttempts) * 100 : 0;
   out.threeDartAvg = out.dartsThrown ? (out.totalScored / out.dartsThrown) * 3 : 0;
+  if (!out.legsWon) out.legsWon = legWinsFromDetail(detail, dcUserId);
   return out;
 }
 
@@ -147,13 +175,26 @@ export function publicStats(stats) {
 }
 
 export function legWinsFromDetail(detail, dcUserId) {
+  const listed = matchUserFor(detail, dcUserId);
+  if (listed && listed.total_score_legs != null && listed.total_score_legs !== "") {
+    const scored = Number(listed.total_score_legs);
+    if (Number.isFinite(scored)) return scored;
+  }
   let wins = 0;
   const legs = Array.isArray(detail?.legs) ? detail.legs : [];
   for (const leg of legs) {
-    const me = (Array.isArray(leg?.users) ? leg.users : []).find((u) => sameUser(u?.user_id, dcUserId));
+    const me = legPlayer(leg, dcUserId);
+    if (leg?.winner_id != null && (sameUser(leg.winner_id, dcUserId) || sameUser(leg.winner_id, listed?.id) || sameUser(leg.winner_id, me?.id))) {
+      wins += 1;
+      continue;
+    }
+    if (asNumber(me?.legs_won) > 0) {
+      wins += asNumber(me.legs_won);
+      continue;
+    }
     const turns = Array.isArray(me?.turns) ? me.turns : [];
     const last = turns[turns.length - 1];
-    if (last && Number(last.remaining) === 0) wins += 1;
+    if (turnRemaining(last) === 0) wins += 1;
   }
   return wins;
 }

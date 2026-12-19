@@ -119,7 +119,7 @@ const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
 check("every page can show the official notice", appJs.includes("function officialNoticeBanner(") && appJs.includes('class="official-notice"') && appJs.includes("loadLeagueNotice"));
 check("match actions stand down while the pause is on", appJs.includes("HOLIDAY PAUSE") && appJs.includes("state.leagueNotice?.active"));
 check("the notice is styled as its own official card", css.includes(".official-notice") && css.includes(".official-notice-signoff") && css.includes(".official-notice-wish"));
-check("cache bust covers the notice", html.includes("app.js?v=100") && html.includes("styles.css?v=100"));
+check("cache bust covers the notice", html.includes("app.js?v=102") && html.includes("styles.css?v=102"));
 
 async function waitHealth(port, child) {
   const deadline = Date.now() + 15000;

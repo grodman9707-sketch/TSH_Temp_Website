@@ -2582,7 +2582,7 @@ async function pageMyMatches() {
                 }</div>
                 ${
                   f.dartcounterFlagged
-                    ? `<div class="mt-1 text-xs gold">DartCounter result recorded for the agreed date${f.dartcounterScore ? ` · ${esc(f.dartcounterScore)}` : ""}. Screenshots and admin approval still make it count.</div>`
+                    ? `<div class="mt-1 text-xs gold">DartCounter result recorded for the agreed date${f.dartcounterScore ? ` · ${esc(f.dartcounterScore)}` : ""}${f.status === "played" ? " and counted on the table." : ". Screenshots can still be used if this result needs a correction."}</div>`
                     : ""
                 }
                 ${
