@@ -124,7 +124,7 @@ try {
     method: "POST",
     headers: { Authorization: `Bearer ${secret}` },
   });
-  check("cron sync with the shared secret succeeds", ok.status === 200 && ok.data.ok === true && ok.data.players === 0);
+  check("cron sync with the shared secret succeeds", ok.status === 200 && ok.data.ok === true && ok.data.players === 0 && ok.data.paused === true);
 
   const headerOk = await api(port, "/api/cron/dartcounter-sync", {
     method: "POST",
