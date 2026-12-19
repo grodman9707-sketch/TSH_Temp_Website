@@ -123,6 +123,7 @@ db.dartcounterMatches.push({ playerId: 1, dcMatchId: "old-personal", flagged: fa
 const first = await syncPlayerBatch(db, 1, { fetchImpl: listThenDetail, now: new Date("2026-04-01T20:00:00.000Z"), batchSize: 5 });
 check("records the agreed league match", first.imported === 1 && db.dartcounterMatches.length === 1 && db.dartcounterMatches[0].fixtureId === 4);
 check("flags the fixture and keeps the leg score", db.fixtures[0].dartcounter.flagged === true && db.fixtures[0].dartcounter.home.legs === 1);
+check("an incomplete mock score does not mark the fixture played", db.fixtures[0].status === "scheduled");
 check("drops personal matches that are not league fixtures", db.dartcounterMatches.every((row) => row.flagged && row.fixtureId));
 
 const second = await syncPlayerBatch(db, 1, { fetchImpl: listThenDetail, now: new Date("2026-04-02T20:00:00.000Z"), batchSize: 5 });
@@ -233,6 +234,64 @@ const paged = mockFetch(({ url }) => {
 const dbPages = baseDb();
 const pagedResult = await syncPlayerBatch(dbPages, 1, { fetchImpl: paged, now: new Date("2026-04-01T20:00:00.000Z"), batchSize: 5 });
 check("lists every page in the agreed-date window", listPages === 2 && pagedResult.imported === 1);
+
+function finishedLeg(winnerId, loserId) {
+  return {
+    winner_id: winnerId,
+    users: [
+      { user_id: winnerId, turns: [{ total_score: 40, remaining_score: 0, throws: [{ number: 20, multiplier: 2 }] }] },
+      { user_id: loserId, turns: [{ total_score: 26, remaining_score: 475, throws: [] }] },
+    ],
+  };
+}
+
+const fullDetail = {
+  ...leagueDetail(),
+  users: [
+    { id: 11, user_id: 7, player_name: "Home Player", result: "won", total_score_legs: 5 },
+    { id: 12, user_id: 8, player_name: "Away Player", result: "lost", total_score_legs: 3 },
+  ],
+  legs: [
+    finishedLeg(7, 8),
+    finishedLeg(8, 7),
+    finishedLeg(7, 8),
+    finishedLeg(8, 7),
+    finishedLeg(7, 8),
+    finishedLeg(8, 7),
+    finishedLeg(7, 8),
+    finishedLeg(7, 8),
+  ],
+};
+const fullFetch = mockFetch(({ url }) => {
+  if (/\/matches\/[^/?]+/.test(url)) return { status: 200, body: fullDetail };
+  return { status: 200, body: { data: [{ id: "100", created_at: "2026-04-01T18:30:00.000Z" }], last_page: 1 } };
+});
+const scored = baseDb();
+const scoredResult = await syncPlayerBatch(scored, 1, { fetchImpl: fullFetch, now: new Date("2026-04-01T20:00:00.000Z") });
+check(
+  "a finished DartCounter match writes legs, marks played, and stores the table stats",
+  scoredResult.imported === 1 &&
+    scored.fixtures[0].status === "played" &&
+    scored.fixtures[0].homeLegs === 5 &&
+    scored.fixtures[0].awayLegs === 3 &&
+    scored.fixtures[0].homeAvg > 0 &&
+    scored.fixtures[0].date === "2026-04-01"
+);
+
+const repair = baseDb();
+repair.fixtures[0].dartcounter = {
+  flagged: true,
+  matchId: "100",
+  agreedDate: "2026-04-01",
+  home: { legs: 0 },
+  away: { legs: 0 },
+};
+repair.dartcounterMatches = [{ fixtureId: 4, dcMatchId: "100", flagged: true, score: "0-0" }];
+const repaired = await syncPlayerBatch(repair, 1, { fetchImpl: fullFetch, now: new Date("2026-04-01T21:00:00.000Z") });
+check(
+  "a previously flagged 0-0 DartCounter match is repaired onto the table",
+  repaired.updated === 1 && repair.fixtures[0].status === "played" && repair.fixtures[0].homeLegs === 5 && repair.fixtures[0].awayLegs === 3
+);
 
 if (failures) {
   console.error(`${failures} dartcounter sync test(s) failed`);

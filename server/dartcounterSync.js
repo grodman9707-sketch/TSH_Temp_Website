@@ -132,7 +132,14 @@ export function agreedFixturesForPlayer(db, playerId, now = new Date()) {
     const involved = Number(fixture.homeId) === Number(playerId) || Number(fixture.awayId) === Number(playerId);
     const agreedDate = agreedDateOf(fixture);
     if (!involved || !agreedDate) return false;
-    if (fixture.dartcounter?.flagged && fixture.dartcounter.agreedDate === agreedDate && fixture.dartcounter.matchId) return false;
+    if (
+      fixture.status === "played" &&
+      fixture.dartcounter?.flagged &&
+      fixture.dartcounter.agreedDate === agreedDate &&
+      fixture.dartcounter.matchId
+    ) {
+      return false;
+    }
     const zone = fixture.proposedTz || LEAGUE_TZ;
     return agreedDate <= calendarDay(now, zone);
   });
@@ -207,12 +214,51 @@ function recordLeagueMatch(db, fixture, detail, homeUser, awayUser, homeDcId, aw
     syncedAt: nowIso,
   };
   const existing = db.dartcounterMatches.find((m) => Number(m.fixtureId) === Number(fixture.id));
+  applyDartcounterLeagueResult(fixture, home, away, agreedDate, nowIso);
   if (existing) {
     Object.assign(existing, row);
     return { updated: true };
   }
   db.dartcounterMatches.push(row);
   return { created: true };
+}
+
+function validBestOfNine(homeLegs, awayLegs) {
+  const home = Number(homeLegs);
+  const away = Number(awayLegs);
+  if (!Number.isInteger(home) || !Number.isInteger(away) || home < 0 || away < 0) return false;
+  if (home > 5 || away > 5 || home + away > 9) return false;
+  if (home === 5 && away === 5) return false;
+  return home === 5 || away === 5;
+}
+
+function highestCheckout(stats) {
+  const values = Array.isArray(stats?.checkoutValues) ? stats.checkoutValues.map(Number).filter((n) => Number.isFinite(n) && n > 0) : [];
+  return values.length ? Math.max(...values) : 0;
+}
+
+function applyDartcounterLeagueResult(fixture, home, away, agreedDate, nowIso) {
+  if (!fixture || ["played", "submitted", "pending_verify"].includes(fixture.status)) return false;
+  if (!validBestOfNine(home?.legs, away?.legs)) return false;
+  fixture.homeLegs = Number(home.legs);
+  fixture.awayLegs = Number(away.legs);
+  fixture.homeAvg = Number(home.threeDartAvg) || 0;
+  fixture.awayAvg = Number(away.threeDartAvg) || 0;
+  fixture.homeCheckout = highestCheckout(home.stats);
+  fixture.awayCheckout = highestCheckout(away.stats);
+  fixture.topCheckout = Math.max(fixture.homeCheckout, fixture.awayCheckout);
+  fixture.home180 = Number(home.oneEighties) || 0;
+  fixture.away180 = Number(away.oneEighties) || 0;
+  fixture.homeOneEighties = fixture.home180;
+  fixture.awayOneEighties = fixture.away180;
+  fixture.oneEighties = fixture.home180 + fixture.away180;
+  if (agreedDate) fixture.date = agreedDate;
+  if (fixture.proposedTime) fixture.time = fixture.proposedTime;
+  fixture.status = "played";
+  fixture.confirmedAt = nowIso;
+  fixture.resultSource = "dartcounter";
+  fixture.extractedStats = fixture.extractedStats ? { ...fixture.extractedStats, pending: false } : null;
+  return true;
 }
 
 function markReconnect(connection) {

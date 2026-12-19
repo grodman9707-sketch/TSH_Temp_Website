@@ -40,7 +40,7 @@ Never commit `.env`. DartCounter passwords are used once for login and are not s
 
 ## DartCounter sync
 
-Logged-in players open **DartCounter** in the nav, enter their DartCounter email and password, then **Check agreed matches**. The site records a game only when it is 501 best of 9, between the two players on an agreed league fixture, and it was played on that agreed date. Other DartCounter games are ignored. League table results still use screenshot upload and admin verify.
+Logged-in players open **DartCounter** in the nav, enter their DartCounter email and password, then **Check agreed matches**. The site records a game only when it is 501 best of 9, between the two players on an agreed league fixture, and it was played on that agreed date. Other DartCounter games are ignored. A valid DartCounter score writes the legs, averages, and 180s onto the fixture, marks it played, and counts it on the table. Screenshot upload remains available if a result needs correcting.
 
 Hourly/all-player sync on Railway cannot run `node scripts/sync.js` on a second service: the live `db.json` sits on the web service volume, and a volume can attach to only one service. Use a cron service whose start command is:
 
