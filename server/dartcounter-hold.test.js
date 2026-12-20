@@ -138,7 +138,7 @@ try {
 
   const login = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   check("owner login", login.status === 200 && Boolean(login.data.token));
   const token = login.data.token;
@@ -163,7 +163,7 @@ try {
   check("a finished season 2 reports DartCounter sign-in open", openContent.status === 200 && openContent.data.dartcounterSignIn === true);
   const openLogin = await api(openPort, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   const openConnect = await api(openPort, "/api/dartcounter/connect", {
     method: "POST",

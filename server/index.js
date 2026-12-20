@@ -126,7 +126,6 @@ const MAX_OWNERS = 3;
 const RESET_CODE_TTL_MS = 30 * 60 * 1000;
 const FOUNDING_OWNER_EMAIL = "grodman9707@gmail.com";
 const JASON_JACKSON_EMAIL = "jasonjackson@tshdartsleague.com";
-const JASON_JACKSON_PASSWORD = "owner123";
 const LEAGUE_CONTACT_EMAIL = "thesocialhubinformation@gmail.com";
 const LEAGUE_SUPPORT_EMAIL = "Support@tshdartsleague.com";
 const LEAGUE_MESSENGER_INVITES = [
@@ -1856,10 +1855,15 @@ function isJasonJacksonAccount(u) {
   const email = normIdent(u?.email);
   return name === "jason jackson" || dc === "jason jackson" || user === "jasonjackson" || email === JASON_JACKSON_EMAIL;
 }
+function ownerBootstrapPassword(name) {
+  return String(process.env[name] || "").trim();
+}
 function ensureJasonJacksonOwner(db) {
   if (!Array.isArray(db.users)) db.users = [];
   let jason = db.users.find(isJasonJacksonAccount);
   if (!jason) {
+    const password = ownerBootstrapPassword("JASON_JACKSON_BOOTSTRAP_PASSWORD");
+    if (!password) return false;
     const created = {
       name: "Jason Jackson",
       email: JASON_JACKSON_EMAIL,
@@ -1870,7 +1874,7 @@ function ensureJasonJacksonOwner(db) {
     jason = {
       id: nextId(db.users),
       ...created,
-      password: JASON_JACKSON_PASSWORD,
+      password,
       role: "owner",
       roles: ["owner"],
       leagueId: null,
@@ -1895,9 +1899,12 @@ function ensureJasonJacksonOwner(db) {
     return true;
   }
   let changed = false;
-  if (jason.password !== JASON_JACKSON_PASSWORD) {
-    jason.password = JASON_JACKSON_PASSWORD;
-    changed = true;
+  if (!String(jason.password || "").trim()) {
+    const password = ownerBootstrapPassword("JASON_JACKSON_BOOTSTRAP_PASSWORD");
+    if (password) {
+      jason.password = password;
+      changed = true;
+    }
   }
   if (!hasRole(jason, "owner")) {
     addRole(jason, "owner");
@@ -2013,10 +2020,6 @@ function migrate(db) {
     }
     if (founder.username !== "GViking") {
       founder.username = "GViking";
-      changed = true;
-    }
-    if (founder.password !== "Rodm@n85") {
-      founder.password = "Rodm@n85";
       changed = true;
     }
   }
@@ -3168,8 +3171,9 @@ async function handleApi(req, res, url) {
 
   if (method === "POST" && p === "/api/auth/login") {
     const ident = String(body.email || body.username || "").trim().toLowerCase();
+    const suppliedPassword = String(body.password || "");
     const found = db.users.find((u) => {
-      if (!ident || u.password !== body.password) return false;
+      if (!ident || !suppliedPassword || String(u.password || "") !== suppliedPassword) return false;
       if (u.email.toLowerCase() === ident) return true;
       return String(u.username || "").toLowerCase() === ident;
     });

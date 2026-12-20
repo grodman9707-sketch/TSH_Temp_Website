@@ -134,7 +134,7 @@ try {
   const login = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "GRodman9707@gmail.com", password: "Rodm@n85" }),
+    body: JSON.stringify({ email: "owner@example.test", password: "test-owner-password" }),
   });
   const auth = await login.json();
   check("owner can log in for news post", login.ok && Boolean(auth.token));

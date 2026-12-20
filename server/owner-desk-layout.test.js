@@ -157,7 +157,7 @@ try {
   await waitHealth(port, server);
   const login = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "jasonjackson@tshdartsleague.com", password: "owner123" },
+    body: { email: "jason.owner@example.test", password: "test-jason-password" },
   });
   check("owner can sign in", login.status === 200 && Boolean(login.data.token));
   if (!login.data.token) throw new Error("no token");

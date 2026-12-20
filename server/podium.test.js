@@ -644,7 +644,7 @@ try {
 
   const owner = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   const ownerTok = owner.data.token;
   const made = await api(port, "/api/admin/tournaments", {

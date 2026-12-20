@@ -1,4 +1,4 @@
-// Owner Jason Jackson account: password owner123, created/repaired on migrate.
+// Owner Jason Jackson account: promoted on migrate without resetting passwords.
 // Run: `node server/owner-accounts.test.js`
 import { spawn } from "child_process";
 import fs from "fs";
@@ -62,7 +62,7 @@ function startServer(dataDir, port) {
 const seed = JSON.parse(fs.readFileSync(seedPath, "utf8"));
 const seedJason = (seed.users || []).find((u) => String(u.name).toLowerCase() === "jason jackson");
 check("seed includes Jason Jackson", Boolean(seedJason));
-check("seed password is owner123", seedJason?.password === "owner123");
+check("seed password is test-jason-password", seedJason?.password === "test-jason-password");
 check("seed role is owner", seedJason?.role === "owner");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tsh-jason-owner-"));
@@ -74,29 +74,29 @@ try {
 
   const byEmail = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "jasonjackson@tshdartsleague.com", password: "owner123" },
+    body: { email: "jason.owner@example.test", password: "test-jason-password" },
   });
-  check("Jason logs in with owner123", byEmail.status === 200 && byEmail.data.ok);
+  check("Jason logs in with test-jason-password", byEmail.status === 200 && byEmail.data.ok);
   check("Jason is an owner", byEmail.data.user?.role === "owner" && (byEmail.data.user?.roles || []).includes("owner"));
   check("Jason name is kept", byEmail.data.user?.name === "Jason Jackson");
 
   const byUser = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "JasonJackson", password: "owner123" },
+    body: { email: "JasonJackson", password: "test-jason-password" },
   });
   check("Jason can sign in with username", byUser.status === 200 && byUser.data.ok);
 
   const wrong = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "jasonjackson@tshdartsleague.com", password: "Rodm@n85" },
+    body: { email: "jason.owner@example.test", password: "test-owner-password" },
   });
-  check("Gordon's password does not open Jason's account", wrong.status === 401);
+  check("seed owner password does not open Jason's account", wrong.status === 401);
 
   const gordon = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
-  check("Gordon still logs in", gordon.status === 200 && gordon.data.ok);
+  check("seed owner still logs in", gordon.status === 200 && gordon.data.ok);
 } finally {
   child.kill("SIGTERM");
 }
@@ -133,14 +133,9 @@ try {
     method: "POST",
     body: { email: "jason.live@example.com", password: "old-unknown" },
   });
-  check("stale Jason password is replaced on startup", oldPw.status === 401);
-  const fixed = await api(repairPort, "/api/auth/login", {
-    method: "POST",
-    body: { email: "jason.live@example.com", password: "owner123" },
-  });
-  check("existing Jason account is repaired to owner123", fixed.status === 200 && fixed.data.ok);
-  check("existing Jason is promoted to owner", fixed.data.user?.role === "owner");
-  check("existing Jason keeps his email", fixed.data.user?.email === "jason.live@example.com");
+  check("existing Jason password is not reset on startup", oldPw.status === 200 && oldPw.data.ok);
+  check("existing Jason is promoted to owner", oldPw.data.user?.role === "owner");
+  check("existing Jason keeps his email", oldPw.data.user?.email === "jason.live@example.com");
 } finally {
   repair.child.kill("SIGTERM");
 }

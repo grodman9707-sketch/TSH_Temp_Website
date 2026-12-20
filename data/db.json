@@ -138,9 +138,9 @@
     {
       "id": 1,
       "name": "Gordon Rodman",
-      "email": "GRodman9707@gmail.com",
+      "email": "owner@example.test",
       "username": "GViking",
-      "password": "Rodm@n85",
+      "password": "test-owner-password",
       "role": "owner",
       "leagueId": null,
       "adminLeagueId": null,
@@ -159,9 +159,9 @@
     {
       "id": 2,
       "name": "Jason Jackson",
-      "email": "jasonjackson@tshdartsleague.com",
+      "email": "jason.owner@example.test",
       "username": "JasonJackson",
-      "password": "owner123",
+      "password": "test-jason-password",
       "role": "owner",
       "roles": [
         "owner"

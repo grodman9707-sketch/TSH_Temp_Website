@@ -89,7 +89,7 @@ try {
 
   const owner = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   check("owner login", owner.status === 200 && owner.data.token);
   const ownerTok = owner.data.token;
@@ -298,7 +298,7 @@ try {
 
   const owner2 = await api(port2, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   const leftover = (afterIntl?.leagues || []).filter((l) => l.displayName !== "Division 1");
   for (const league of leftover) {

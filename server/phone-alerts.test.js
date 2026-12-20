@@ -185,7 +185,7 @@ try {
   const playerTest = await api(port, "/api/admin/notifications/test-sms", { method: "POST", token, body: {} });
   check("players cannot send the staff test text", playerTest.status === 403);
 
-  const owner = await api(port, "/api/auth/login", { method: "POST", body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" } });
+  const owner = await api(port, "/api/auth/login", { method: "POST", body: { email: "owner@example.test", password: "test-owner-password" } });
   check("owner can sign in", owner.status === 200 && owner.data.token);
   const ownerTok = owner.data.token;
   const cfg = await api(port, "/api/admin/notifications/config", { token: ownerTok });

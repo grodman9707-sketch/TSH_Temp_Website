@@ -155,7 +155,7 @@ try {
 
   const owner = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   check("owner login", owner.status === 200 && owner.data.token);
   const ownerTok = owner.data.token;

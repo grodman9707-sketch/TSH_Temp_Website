@@ -157,7 +157,7 @@ try {
   await waitHealth(port, child);
   const owner = await api(port, "/api/auth/login", {
     method: "POST",
-    body: { email: "GRodman9707@gmail.com", password: "Rodm@n85" },
+    body: { email: "owner@example.test", password: "test-owner-password" },
   });
   check("owner login", owner.status === 200 && owner.data.token);
   const ownerTok = owner.data.token;
@@ -204,7 +204,7 @@ try {
   const csv = await api(port, `/api/export/standings.csv?key=${encodeURIComponent(key)}`);
   check("csv export with query key works", csv.status === 200 && csv.headers.get("content-type")?.includes("text/csv"));
   check("csv looks like a sheets table", csv.text.includes("Row Key") && csv.text.includes("Player"));
-  check("csv never includes passwords", !csv.text.includes("Rodm@n85") && !csv.text.includes("pass1234"));
+  check("csv never includes passwords", !csv.text.includes("test-owner-password") && !csv.text.includes("pass1234"));
   check("csv allows cross-origin clients", csv.cors === "*");
 
   const bearer = await api(port, "/api/export/players.json", { headers: { Authorization: `Bearer ${key}` } });
