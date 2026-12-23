@@ -651,15 +651,44 @@ function divisionName(league) {
   const m = raw.match(/^League\s+(\d+)$/i);
   return m ? `Division ${m[1]}` : raw;
 }
-function divisionPlayerCard(user) {
+function clipProfileText(value, max) {
+  return String(value || "").trim().slice(0, max);
+}
+function playerHighestFinish(db, userId) {
+  let best = 0;
+  for (const fixture of db.fixtures || []) {
+    if (fixture.status !== "played") continue;
+    if (Number(fixture.homeId) === Number(userId)) best = Math.max(best, Number(fixture.homeCheckout) || 0);
+    if (Number(fixture.awayId) === Number(userId)) best = Math.max(best, Number(fixture.awayCheckout) || 0);
+  }
+  return best;
+}
+function divisionPlayerCard(user, db, league, standing) {
   const name = String(user?.name || "").trim();
   const nickname = String(user?.nickname || "").trim();
+  const played = Number(standing?.played) || 0;
+  const won = Number(standing?.won) || 0;
   return {
     id: user.id,
     name,
     nickname,
     hasAvatar: Boolean(user.avatarFile),
     avatarUrl: user.avatarFile ? `/api/users/${user.id}/avatar?v=${encodeURIComponent(user.avatarUpdatedAt || "1")}` : "",
+    division: divisionName(league),
+    divisionTitle: leagueTitle(db, league),
+    threeDartAvg: Number(standing?.avg ?? user.avg) || 0,
+    oneEighties: Number(standing?.oneEighties) || 0,
+    played,
+    won,
+    lost: Number(standing?.lost) || 0,
+    winPct: played ? Math.round((won / played) * 1000) / 10 : 0,
+    highestFinish: playerHighestFinish(db, user.id),
+    email: String(user.email || "").trim(),
+    dartcounterName: String(user.dartcounterName || "").trim(),
+    country: String(user.country || "").trim(),
+    dartsUsed: String(user.dartsUsed || "").trim(),
+    favoritePlayer: String(user.favoritePlayer || "").trim(),
+    favoriteQuote: String(user.favoriteQuote || "").trim(),
   };
 }
 function divisionRosters(db) {
@@ -668,9 +697,11 @@ function divisionRosters(db) {
     .sort(compareLeagueOrder)
     .map((league) => {
       const regional = (db.regionals || []).find((item) => item.id === league.regionalId) || null;
+      const standings = standingsForLeague(db, league.id);
+      const byId = Object.fromEntries(standings.map((row) => [row.playerId, row]));
       const players = (db.users || [])
         .filter((user) => inLeague(user, league.id))
-        .map(divisionPlayerCard)
+        .map((user) => divisionPlayerCard(user, db, league, byId[user.id]))
         .sort((a, b) => {
           const left = a.name || a.nickname || "Player";
           const right = b.name || b.nickname || "Player";
@@ -1918,6 +1949,9 @@ function ensureJasonJacksonOwner(db) {
       nickname: "",
       avg: 0,
       country: "",
+      dartsUsed: "",
+      favoritePlayer: "",
+      favoriteQuote: "",
       avatarFile: null,
       avatarUpdatedAt: null,
       notifyPrefs: blankAlertPrefs(true),
@@ -2022,6 +2056,22 @@ function migrate(db) {
     }
     if (!u.timezone) {
       u.timezone = defaultTimezoneForRegional(u.regionalChoice);
+      changed = true;
+    }
+    if (!("country" in u)) {
+      u.country = "";
+      changed = true;
+    }
+    if (!("dartsUsed" in u)) {
+      u.dartsUsed = "";
+      changed = true;
+    }
+    if (!("favoritePlayer" in u)) {
+      u.favoritePlayer = "";
+      changed = true;
+    }
+    if (!("favoriteQuote" in u)) {
+      u.favoriteQuote = "";
       changed = true;
     }
     if (!Array.isArray(u.adminLeagueIds)) {
@@ -3171,6 +3221,9 @@ async function handleApi(req, res, url) {
       nickname: String(body.nickname || "").trim(),
       avg: Number(String(body.avg || "0").replace(/[^0-9.]/g, "")) || 0,
       country: "",
+      dartsUsed: "",
+      favoritePlayer: "",
+      favoriteQuote: "",
       avatarFile: null,
       avatarUpdatedAt: null,
       notifyPrefs: blankAlertPrefs(true),
@@ -3307,6 +3360,10 @@ async function handleApi(req, res, url) {
     if (body.avg !== undefined && body.avg !== "") {
       u.avg = Number(String(body.avg).replace(/[^0-9.]/g, "")) || 0;
     }
+    if (body.country !== undefined) u.country = clipProfileText(body.country, 56);
+    if (body.dartsUsed !== undefined) u.dartsUsed = clipProfileText(body.dartsUsed, 80);
+    if (body.favoritePlayer !== undefined) u.favoritePlayer = clipProfileText(body.favoritePlayer, 80);
+    if (body.favoriteQuote !== undefined) u.favoriteQuote = clipProfileText(body.favoriteQuote, 180);
     writeDb(db);
     return json(res, 200, { ok: true, user: publicUser(u, db) });
   }
@@ -4880,6 +4937,9 @@ async function handleApi(req, res, url) {
         nickname: String(body.nickname || "").trim(),
         avg: Number(String(body.avg || "0").replace(/[^0-9.]/g, "")) || 0,
         country: "",
+        dartsUsed: "",
+        favoritePlayer: "",
+        favoriteQuote: "",
         avatarFile: null,
         avatarUpdatedAt: null,
         notifyPrefs: blankAlertPrefs(true),

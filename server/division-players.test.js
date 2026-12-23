@@ -148,14 +148,23 @@ try {
   const quietCard = div2?.players?.find((player) => player.id === quietId);
   check("placed player is in their division", card?.name === "Gordon Example" && card?.nickname === "Viking");
   check(
-    "card carries an avatar field and no private account data",
+    "card carries avatar, division, stats, and profile details",
     card &&
       card.hasAvatar === false &&
       card.avatarUrl === "" &&
-      !("email" in card) &&
+      card.division === "Division 1" &&
+      card.threeDartAvg === 52 &&
+      card.oneEighties === 0 &&
+      card.winPct === 0 &&
+      card.highestFinish === 0 &&
+      card.email === "placed-div@test.com" &&
+      card.dartcounterName === "GordonExampleDC" &&
+      card.country === "" &&
+      card.dartsUsed === "" &&
+      card.favoritePlayer === "" &&
+      card.favoriteQuote === "" &&
       !("password" in card) &&
-      !("phone" in card) &&
-      !("dartcounterName" in card)
+      !("phone" in card)
   );
   check("a player with no nickname still has a real name", quietCard?.name === "No Nickname" && quietCard?.nickname === "");
   check("an injured player stays on the division list", Boolean(quietCard));
@@ -168,6 +177,40 @@ try {
   check(
     "the name link target is the public profile",
     profile.status === 200 && profile.data.player?.name === "Gordon Example" && profile.data.player?.nickname === "Viking"
+  );
+
+  const saved = await api(port, "/api/account/profile", {
+    method: "POST",
+    token: placed.data.token,
+    body: {
+      name: "Gordon Example",
+      nickname: "Viking",
+      dartcounterName: "GordonExampleDC",
+      avg: 52,
+      country: "England",
+      dartsUsed: "24g tungsten",
+      favoritePlayer: "Phil Taylor",
+      favoriteQuote: "Game on",
+    },
+  });
+  check(
+    "a player can save card details",
+    saved.status === 200 &&
+      saved.data.user?.country === "England" &&
+      saved.data.user?.dartsUsed === "24g tungsten" &&
+      saved.data.user?.favoritePlayer === "Phil Taylor" &&
+      saved.data.user?.favoriteQuote === "Game on"
+  );
+  const detailed = await api(port, "/api/players");
+  const detailedCard = (detailed.data.divisions || [])
+    .flatMap((division) => division.players || [])
+    .find((player) => player.id === placedId);
+  check(
+    "saved card details appear on the players list",
+    detailedCard?.country === "England" &&
+      detailedCard?.dartsUsed === "24g tungsten" &&
+      detailedCard?.favoritePlayer === "Phil Taylor" &&
+      detailedCard?.favoriteQuote === "Game on"
   );
 
   const stored = JSON.parse(fs.readFileSync(path.join(dir, "db.json"), "utf8"));
@@ -183,22 +226,42 @@ try {
   const appJs = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
   const css = fs.readFileSync(path.join(root, "public/styles.css"), "utf8");
   const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
-  const cardSource = appJs.slice(appJs.indexOf("function divisionPlayerCard"), appJs.indexOf("async function pagePlayers"));
+  const cardSource = appJs.slice(appJs.indexOf("function divisionPlayerCard"), appJs.indexOf("function playerCardPopup"));
+  const popupSource = appJs.slice(appJs.indexOf("function playerCardPopup"), appJs.indexOf("async function pagePlayers"));
   check("Players is a public nav tab", appJs.includes('["/players", "Players"]') && appJs.includes('if (q === "/players")') && appJs.includes("players: pagePlayers"));
   check("the page reads the placed-player list", appJs.includes('api("/api/players")') && appJs.includes("No players placed in this division yet."));
   check(
-    "the real name is the profile link and the nickname is plain text",
-    cardSource.includes('class="division-player-name"') &&
-      cardSource.includes('href="/player/${Number(player.id)}"') &&
+    "a player card opens the enlarged photo overlay",
+    cardSource.includes('data-act="open-player-card"') &&
+      cardSource.includes('class="division-player-name"') &&
       cardSource.includes('class="division-player-nick"') &&
-      !cardSource.includes('href="/player/${Number(player.id)}">${esc(nick)}')
+      cardSource.includes('class="division-player-div"') &&
+      popupSource.includes('data-act="flip-player-card"') &&
+      popupSource.includes("player-card-avatar-btn")
   );
-  check("cards use the existing avatar helper", cardSource.includes("avatarImg("));
   check(
-    "the directory stays one column on a phone and two on a wider screen",
-    css.includes(".division-player-grid") && css.includes("grid-template-columns: 1fr;") && css.includes("@media (min-width: 640px)")
+    "the flipped card lists stats and profile details",
+    popupSource.includes('playerCardFact("3DA"') &&
+      popupSource.includes('playerCardFact("180s"') &&
+      popupSource.includes('playerCardFact("Win %"') &&
+      popupSource.includes('playerCardFact("Highest finish"') &&
+      popupSource.includes('playerCardFact("Email"') &&
+      popupSource.includes('playerCardFact("DC name"') &&
+      popupSource.includes('playerCardFact("Country"') &&
+      popupSource.includes('playerCardFact("Darts"') &&
+      popupSource.includes('playerCardFact("Favorite player"') &&
+      popupSource.includes('playerCardFact("Quote"')
   );
-  check("cache bust covers the players tab", html.includes("app.js?v=104") && html.includes("styles.css?v=104"));
+  check("cards use the existing avatar helper", cardSource.includes("avatarImg(") && popupSource.includes("avatarImg("));
+  check(
+    "the directory is two cards on a phone and more on a wider screen",
+    css.includes(".division-player-grid") &&
+      css.includes("grid-template-columns: 1fr 1fr;") &&
+      css.includes("@media (min-width: 640px)") &&
+      css.includes(".player-card-flip.is-flipped .player-card-inner")
+  );
+  check("the dashboard profile form can save card details", appJs.includes('name="country"') && appJs.includes('name="dartsUsed"') && appJs.includes('name="favoritePlayer"') && appJs.includes('name="favoriteQuote"'));
+  check("cache bust covers the players tab", html.includes("app.js?v=105") && html.includes("styles.css?v=105"));
 } finally {
   child.kill("SIGTERM");
 }

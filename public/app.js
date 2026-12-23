@@ -67,6 +67,7 @@ const state = {
   tournamentPoll: null,
   podiumEventId: null,
   tournamentBubble: 0,
+  playerCard: null,
 };
 
 function token() {
@@ -1240,6 +1241,7 @@ function layout(inner, { arena = false, home = false } = {}) {
       <div class="site-main">${inner}</div>
       ${siteFooter()}
       ${chatPopup()}
+      ${playerCardPopup()}
     </div>`;
 }
 function esc(s) {
@@ -1955,26 +1957,109 @@ async function pageLeague(slug, id) {
   );
 }
 
-function divisionPlayerCard(player) {
+function playerCardLabel(player) {
   const nick = String(player?.nickname || "").trim();
   const real = String(player?.name || "").trim();
-  const label = real || nick || "Player";
-  const showNick = Boolean(nick) && nick.toLowerCase() !== label.toLowerCase();
-  return `<article class="division-player">
-    ${avatarImg({ id: player.id, name: real || nick, nickname: nick, hasAvatar: player.hasAvatar, avatarUrl: player.avatarUrl || "" }, 48)}
-    <div class="min-w-0">
-      <a class="division-player-name" href="/player/${Number(player.id)}">${esc(label)}</a>
-      ${showNick ? `<p class="division-player-nick">${esc(nick)}</p>` : ""}
-    </div>
-  </article>`;
+  return real || nick || "Player";
+}
+function playerCardNick(player) {
+  const nick = String(player?.nickname || "").trim();
+  const label = playerCardLabel(player);
+  return nick && nick.toLowerCase() !== label.toLowerCase() ? nick : "";
+}
+function playerCardFact(label, value, href = "") {
+  const text = String(value ?? "").trim();
+  const shown = text
+    ? href
+      ? `<a href="${esc(href)}">${esc(text)}</a>`
+      : esc(text)
+    : "—";
+  return `<div class="player-card-fact"><span class="player-card-fact-label">${esc(label)}</span><span class="player-card-fact-value">${shown}</span></div>`;
+}
+function listedPlayerCard(id) {
+  const divisions = Array.isArray(state.data.playerDivisions) ? state.data.playerDivisions : [];
+  for (const division of divisions) {
+    const player = (division.players || []).find((item) => Number(item.id) === Number(id));
+    if (player) return { player, division };
+  }
+  return null;
+}
+function divisionPlayerCard(player, division) {
+  const nick = playerCardNick(player);
+  const label = playerCardLabel(player);
+  const divisionName = division?.name || player.division || "";
+  return `<button type="button" class="division-player" data-act="open-player-card" data-id="${Number(player.id)}" aria-label="Open ${esc(label)} player card">
+    <span class="division-player-photo">${avatarImg({ id: player.id, name: label, nickname: nick, hasAvatar: player.hasAvatar, avatarUrl: player.avatarUrl || "" }, 92)}</span>
+    <span class="division-player-body">
+      <span class="division-player-name">${esc(label)}</span>
+      ${nick ? `<span class="division-player-nick">${esc(nick)}</span>` : ""}
+      ${divisionName ? `<span class="division-player-div">${esc(divisionName)}</span>` : ""}
+    </span>
+  </button>`;
+}
+function playerCardPopup() {
+  const open = state.playerCard;
+  if (!open) return "";
+  const found = listedPlayerCard(open.id);
+  if (!found) return "";
+  const { player, division } = found;
+  const label = playerCardLabel(player);
+  const nick = playerCardNick(player);
+  const flipped = Boolean(open.flipped);
+  const avg = Number(player.threeDartAvg || 0);
+  const winPct = Number(player.winPct || 0);
+  const finish = Number(player.highestFinish || 0);
+  const email = String(player.email || "").trim();
+  const quote = String(player.favoriteQuote || "").trim();
+  return `<div class="player-card-modal">
+      <button type="button" class="player-card-backdrop" data-act="close-player-card" aria-label="Close player card"></button>
+      <div class="player-card-stage" role="dialog" aria-modal="true" aria-label="${esc(label)} player card">
+        <button type="button" class="player-card-close" data-act="close-player-card" aria-label="Close player card">✕</button>
+        <div class="player-card-flip${flipped ? " is-flipped" : ""}">
+          <div class="player-card-inner">
+            <div class="player-card-face player-card-front"${flipped ? ' aria-hidden="true"' : ""}>
+              <button type="button" class="player-card-avatar-btn" data-act="flip-player-card" aria-label="Show ${esc(label)} stats">
+                ${avatarImg({ id: player.id, name: label, nickname: nick, hasAvatar: player.hasAvatar, avatarUrl: player.avatarUrl || "" }, 220)}
+              </button>
+              <p class="player-card-name">${esc(label)}</p>
+              ${nick ? `<p class="player-card-nick">${esc(nick)}</p>` : ""}
+              <p class="player-card-division">${esc(division.name || player.division || division.title || "")}</p>
+              <p class="player-card-hint">Click the photo to see stats</p>
+              <a href="/player/${Number(player.id)}" class="player-card-profile">View full profile</a>
+            </div>
+            <div class="player-card-face player-card-back"${flipped ? "" : ' aria-hidden="true"'}>
+              <button type="button" class="player-card-back-toggle" data-act="flip-player-card" aria-label="Show ${esc(label)} photo">Show photo</button>
+              <p class="player-card-name">${esc(label)}</p>
+              ${nick ? `<p class="player-card-nick">${esc(nick)}</p>` : ""}
+              <div class="player-card-stats">
+                ${playerCardFact("3DA", avg ? avg.toFixed(2) : "—")}
+                ${playerCardFact("180s", String(Number(player.oneEighties) || 0))}
+                ${playerCardFact("Win %", `${winPct}%`)}
+                ${playerCardFact("Highest finish", finish ? String(finish) : "—")}
+              </div>
+              <div class="player-card-info">
+                ${playerCardFact("Email", email, email ? `mailto:${email}` : "")}
+                ${playerCardFact("DC name", player.dartcounterName)}
+                ${playerCardFact("Country", player.country)}
+                ${playerCardFact("Darts", player.dartsUsed)}
+                ${playerCardFact("Favorite player", player.favoritePlayer)}
+                ${playerCardFact("Quote", quote)}
+              </div>
+              <a href="/player/${Number(player.id)}" class="player-card-profile">View full profile</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
 }
 async function pagePlayers() {
   const d = await api("/api/players");
   const divisions = Array.isArray(d.divisions) ? d.divisions : [];
+  state.data.playerDivisions = divisions;
   const blocks = divisions
     .map((division) => {
       const players = Array.isArray(division.players) ? division.players : [];
-      const cards = players.map(divisionPlayerCard).join("");
+      const cards = players.map((player) => divisionPlayerCard(player, division)).join("");
       return `<section class="mt-6">
         <h2 class="text-lg font-bold">${esc(division.title || division.name || "Division")}</h2>
         ${
@@ -1989,7 +2074,7 @@ async function pagePlayers() {
     `<div class="mx-auto max-w-5xl px-4 py-10">
       <p class="page-kicker text-xs font-semibold gold">TSH DARTS LEAGUE</p>
       <h1 class="page-title mt-2 font-extrabold">Players</h1>
-      <p class="mt-2 text-sm text-muted">Everyone placed in a division. Select a name to open their profile.</p>
+      <p class="mt-2 text-sm text-muted">Everyone placed in a division. Select a player card to open their photo, then click the photo for stats.</p>
       <p class="mt-3"><a href="/regionals/international" class="btn-ghost">View division tables</a></p>
       ${blocks || `<p class="mt-6 text-sm text-muted">No divisions yet.</p>`}
     </div>`,
@@ -2485,6 +2570,14 @@ async function pageDashboard() {
             <input name="dartcounterName" value="${esc(u.dartcounterName || "")}">
             <label class="block text-xs font-semibold uppercase tracking-widest text-muted">3DA</label>
             <input name="avg" data-numeric="avg" inputmode="decimal" value="${esc(u.avg || "")}">
+            <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Country</label>
+            <input name="country" value="${esc(u.country || "")}" placeholder="Optional" maxlength="56">
+            <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Darts being used</label>
+            <input name="dartsUsed" value="${esc(u.dartsUsed || "")}" placeholder="Optional" maxlength="80">
+            <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Favorite player</label>
+            <input name="favoritePlayer" value="${esc(u.favoritePlayer || "")}" placeholder="Optional" maxlength="80">
+            <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Favorite quote or phrase</label>
+            <input name="favoriteQuote" value="${esc(u.favoriteQuote || "")}" placeholder="Optional" maxlength="180">
             <button class="btn-gold">SAVE PROFILE</button>
           </form>
           <div class="profile-leagues mt-6 border-t border-white/10 pt-5">${leagueChangeInner(u)}</div>`)}
@@ -5020,6 +5113,7 @@ async function render() {
     await loadTournamentBubble();
     await loadChatNotices();
     await loadStatsAlerts();
+    if (route[0] !== "players") state.playerCard = null;
     const map = {
       home: pageHome,
       regionals: pageRegionals,
@@ -5079,7 +5173,13 @@ document.addEventListener("keydown", (e) => {
     render();
     return;
   }
-  if (e.key !== "Escape" || !state.chatOpen) return;
+  if (e.key !== "Escape") return;
+  if (state.playerCard) {
+    state.playerCard = null;
+    render();
+    return;
+  }
+  if (!state.chatOpen) return;
   state.chatOpen = null;
   state.chatPopup = null;
   state.chatPopupError = "";
@@ -5088,6 +5188,26 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("click", async (e) => {
+  const openPlayerCard = e.target.closest("[data-act=open-player-card]");
+  if (openPlayerCard) {
+    e.preventDefault();
+    state.playerCard = { id: Number(openPlayerCard.dataset.id), flipped: false };
+    render();
+    return;
+  }
+  if (e.target.closest("[data-act=close-player-card]")) {
+    e.preventDefault();
+    state.playerCard = null;
+    render();
+    return;
+  }
+  const flipPlayerCard = e.target.closest("[data-act=flip-player-card]");
+  if (flipPlayerCard) {
+    e.preventDefault();
+    if (state.playerCard) state.playerCard = { ...state.playerCard, flipped: !state.playerCard.flipped };
+    render();
+    return;
+  }
   const podiumPick = e.target.closest("[data-act=podium-pick]");
   if (podiumPick) {
     e.preventDefault();
