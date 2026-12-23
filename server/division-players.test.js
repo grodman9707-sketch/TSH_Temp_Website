@@ -157,13 +157,13 @@ try {
       card.oneEighties === 0 &&
       card.winPct === 0 &&
       card.highestFinish === 0 &&
-      card.email === "placed-div@test.com" &&
       card.dartcounterName === "GordonExampleDC" &&
       card.country === "" &&
       card.dartsUsed === "" &&
       card.favoritePlayer === "" &&
       card.favoriteQuote === "" &&
       !("password" in card) &&
+      !("email" in card) &&
       !("phone" in card)
   );
   check("a player with no nickname still has a real name", quietCard?.name === "No Nickname" && quietCard?.nickname === "");
@@ -178,6 +178,9 @@ try {
     "the name link target is the public profile",
     profile.status === 200 && profile.data.player?.name === "Gordon Example" && profile.data.player?.nickname === "Viking"
   );
+  check("public player profile does not expose the account email", !("email" in (profile.data.player || {})));
+  const ownProfile = await api(port, `/api/player/${placedId}`, { token: placed.data.token });
+  check("a player still sees their own email on their profile API", ownProfile.data.player?.email === "placed-div@test.com");
 
   const saved = await api(port, "/api/account/profile", {
     method: "POST",
@@ -245,7 +248,6 @@ try {
       popupSource.includes('playerCardFact("180s"') &&
       popupSource.includes('playerCardFact("Win %"') &&
       popupSource.includes('playerCardFact("Highest finish"') &&
-      popupSource.includes('playerCardFact("Email"') &&
       popupSource.includes('playerCardFact("DC name"') &&
       popupSource.includes('playerCardFact("Country"') &&
       popupSource.includes('playerCardFact("Darts"') &&
@@ -261,7 +263,7 @@ try {
       css.includes(".player-card-flip.is-flipped .player-card-inner")
   );
   check("the dashboard profile form can save card details", appJs.includes('name="country"') && appJs.includes('name="dartsUsed"') && appJs.includes('name="favoritePlayer"') && appJs.includes('name="favoriteQuote"'));
-  check("cache bust covers the players tab", html.includes("app.js?v=105") && html.includes("styles.css?v=105"));
+  check("cache bust covers the players tab", html.includes("app.js?v=106") && html.includes("styles.css?v=105"));
 } finally {
   child.kill("SIGTERM");
 }

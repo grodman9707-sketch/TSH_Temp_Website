@@ -2009,7 +2009,6 @@ function playerCardPopup() {
   const avg = Number(player.threeDartAvg || 0);
   const winPct = Number(player.winPct || 0);
   const finish = Number(player.highestFinish || 0);
-  const email = String(player.email || "").trim();
   const quote = String(player.favoriteQuote || "").trim();
   return `<div class="player-card-modal">
       <button type="button" class="player-card-backdrop" data-act="close-player-card" aria-label="Close player card"></button>
@@ -2038,7 +2037,6 @@ function playerCardPopup() {
                 ${playerCardFact("Highest finish", finish ? String(finish) : "—")}
               </div>
               <div class="player-card-info">
-                ${playerCardFact("Email", email, email ? `mailto:${email}` : "")}
                 ${playerCardFact("DC name", player.dartcounterName)}
                 ${playerCardFact("Country", player.country)}
                 ${playerCardFact("Darts", player.dartsUsed)}

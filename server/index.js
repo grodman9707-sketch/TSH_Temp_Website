@@ -683,7 +683,6 @@ function divisionPlayerCard(user, db, league, standing) {
     lost: Number(standing?.lost) || 0,
     winPct: played ? Math.round((won / played) * 1000) / 10 : 0,
     highestFinish: playerHighestFinish(db, user.id),
-    email: String(user.email || "").trim(),
     dartcounterName: String(user.dartcounterName || "").trim(),
     country: String(user.country || "").trim(),
     dartsUsed: String(user.dartsUsed || "").trim(),
@@ -3164,6 +3163,7 @@ async function handleApi(req, res, url) {
     const playerFixtures = db.fixtures.filter((f) => f.homeId === found.id || f.awayId === found.id);
     const player = publicUser(found, db);
     if (!user || Number(user.id) !== Number(found.id)) {
+      delete player.email;
       player.phone = "";
       player.phoneVerifiedAt = null;
     }
