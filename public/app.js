@@ -29,6 +29,7 @@ const state = {
   user: null,
   dartcounterSignIn: false,
   menu: false,
+  noticeOpen: false,
   navTree: null,
   data: {},
   error: "",
@@ -185,12 +186,6 @@ function messengerInvites(league) {
       blurb: item.blurb || fallback.blurb,
     };
   });
-}
-function communityNavLinks(league) {
-  const tone = "block px-5 py-3 text-sm font-semibold tracking-widest uppercase text-white/80 hover:text-primary";
-  return `${messengerInvites(league)
-    .map((m) => `<a href="${esc(m.href)}" class="${tone}" target="_blank" rel="noopener noreferrer" data-external="1">${esc(m.shortLabel)}</a>`)
-    .join("")}<a href="/invite" class="${tone}">Invite a player</a>`;
 }
 function tshMessengerGroup(league) {
   const list = messengerInvites(league);
@@ -1141,8 +1136,8 @@ function navRegionalsBlock() {
     })
     .join("");
   return `<details class="nav-tree" ${onRegionals ? "open" : ""}>
-    <summary class="${onRegionals ? "gold" : "text-white/80"}">Regionals</summary>
-    <a href="/regionals" class="nav-sublink ${path === "/regionals" ? "gold" : "text-white/80 hover:text-primary"}">All regions</a>
+    <summary class="${onRegionals ? "gold" : "text-white/80"}">Leagues</summary>
+    <a href="/regionals" class="nav-sublink ${path === "/regionals" ? "gold" : "text-white/80 hover:text-primary"}">All leagues</a>
     ${regions}
   </details>`;
 }
@@ -1160,7 +1155,16 @@ function headerChatLink() {
 function layout(inner, { arena = false, home = false } = {}) {
   const links = [
     ["/", "Home"],
-    ["/regionals", "Regionals"],
+    ["/regionals", "Leagues"],
+    ["/players", "Players"],
+    ["/tournaments", "Tournaments"],
+    ["/announcements", "News"],
+    ["/rules", "Rules"],
+    ["/about", "About Us"],
+  ];
+  const sideLinks = [
+    ["/", "Home"],
+    ["/regionals", "Leagues"],
     ["/players", "Players"],
     ["/tournaments", "Tournaments"],
     ["/announcements", "News"],
@@ -1168,20 +1172,20 @@ function layout(inner, { arena = false, home = false } = {}) {
     ["/about", "About Us"],
   ];
   if (state.user) {
-    links.push(["/dashboard", "Dashboard"], ["/my-matches", "My Matches"]);
-    if (state.dartcounterSignIn) links.push(["/dartcounter", "DartCounter"]);
-    if (isStaff()) links.push(["/admin", "Admin"]);
+    sideLinks.push(["/my-matches", "My Matches"], ["/dashboard", "Player Hub"]);
+    if (state.dartcounterSignIn) sideLinks.push(["/dartcounter", "DartCounter"]);
+    if (isStaff()) sideLinks.push(["/admin", "Admin"]);
   }
   return `
-    <div class="${home ? "arena-bg arena-home min-h-screen" : "min-h-screen bg-background"}">
+    <div class="arena-bg ${home ? "arena-home" : ""} min-h-screen">
       ${state.menu ? `<div class="nav-overlay" data-act="close-menu"></div>` : ""}
-      <aside class="sidebar ${state.menu ? "open" : ""}">
+      <aside class="sidebar ${state.menu ? "open" : ""}" ${state.menu ? "" : `inert aria-hidden="true"`}>
         <div class="flex items-center justify-between px-4 py-4">
           <div class="flex items-center gap-2">${crest(44)}<span class="gold font-bold tracking-widest">TSH</span></div>
-          <button class="btn-ghost" data-act="close-menu">✕</button>
+          <button class="btn-ghost" data-act="close-menu" aria-label="Close menu">✕</button>
         </div>
         <nav class="py-2">
-          ${links
+          ${sideLinks
             .map(([href, label]) => {
               if (href === "/regionals") return navRegionalsBlock();
               const glow = href === "/announcements" && state.newsGlow;
@@ -1205,7 +1209,6 @@ function layout(inner, { arena = false, home = false } = {}) {
               return `<a href="${href}" class="block px-5 py-3 text-sm font-semibold tracking-widest uppercase ${tone}"${extra}>${text}</a>`;
             })
             .join("")}
-          ${communityNavLinks()}
         </nav>
         <div class="mt-auto p-4 text-xs text-muted">${
           state.user
@@ -1216,22 +1219,26 @@ function layout(inner, { arena = false, home = false } = {}) {
               </div>`
         }</div>
       </aside>
-      <nav class="site-nav sticky top-0 z-30 border-b border-white/10 ${home ? "bg-black/30 backdrop-blur" : "bg-background"}">
-        <div class="flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
-          <button class="h-10 w-10 shrink-0 rounded border border-white/15 hover:border-primary" data-act="open-menu" aria-label="Open menu">☰</button>
-          <a href="/" class="flex min-w-0 items-center justify-center">${crest(56, "main", "header-crest")}</a>
+      <nav class="site-nav sticky top-0 z-30 border-b border-white/10 bg-black/35 backdrop-blur">
+        <div class="site-nav-bar">
+          <button class="nav-toggle" data-act="open-menu" aria-label="Open menu">☰</button>
+          <a href="/" class="site-nav-brand">${crest(44, "main", "header-crest")}<span>TSH</span></a>
+          <div class="desktop-tabs" aria-label="Main">
+            ${links.map(([href, label]) => topNavLink(href, label)).join("")}
+          </div>
           <div class="header-auth">
             ${headerChatLink()}
             ${
               state.user
-                ? `<a href="/dashboard" class="inline-flex items-center gap-2 btn-gold py-1 pl-1 pr-3">${avatarImg(state.user, 28)}<span class="header-user-name">${esc((state.user.nickname || state.user.name).split(" ")[0].toUpperCase())}</span></a>`
+                ? `${`<a href="/my-matches" class="header-play btn-ghost">My matches</a>`}<a href="/dashboard" class="inline-flex items-center gap-2 btn-gold py-1 pl-1 pr-3">${avatarImg(state.user, 28)}<span class="header-user-name">${esc((state.user.nickname || state.user.name).split(" ")[0].toUpperCase())}</span></a>${isStaff() ? `<a href="/admin" class="header-play btn-ghost">Admin</a>` : ""}`
                 : `<a href="/sign-in" class="btn-ghost">SIGN IN</a><a href="/sign-up" class="btn-gold">SIGN UP</a>`
             }
           </div>
         </div>
       </nav>
       ${officialNoticeBanner()}
-      <div class="${arena ? "arena-bg min-h-[calc(100vh-3.5rem)]" : ""}">${inner}</div>
+      <div class="site-main">${inner}</div>
+      ${siteFooter()}
       ${chatPopup()}
     </div>`;
 }
@@ -1342,11 +1349,50 @@ function officialNoticeBanner() {
       return `<p class="${tone}">${esc(line)}</p>`;
     })
     .join("");
+  if (!state.noticeOpen) {
+    return `<aside class="official-notice official-notice-compact" role="note" aria-label="${esc(notice.kicker || "Official notice")}">
+      <p class="official-notice-compact-title">${esc(notice.title)}</p>
+      <button type="button" class="official-notice-toggle" data-act="toggle-notice">Details</button>
+    </aside>`;
+  }
   return `<aside class="official-notice" role="note" aria-label="${esc(notice.kicker || "Official notice")}">
       <p class="official-notice-kicker"><span aria-hidden="true">✦ </span>${esc(notice.kicker || "Official notice")}<span aria-hidden="true"> ✦</span></p>
       <h2 class="official-notice-title">${esc(notice.title)}</h2>
       ${body}
+      <button type="button" class="official-notice-toggle" data-act="toggle-notice">Hide details</button>
     </aside>`;
+}
+function siteFooter() {
+  return `<footer class="site-footer">
+      <div class="site-footer-inner">
+        <div>
+          <h2>The Social Hub Darts League</h2>
+          <a class="site-footer-mail" href="mailto:thesocialhubinformation@gmail.com">thesocialhubinformation@gmail.com</a>
+          ${communityInviteButtons()}
+        </div>
+        <div>
+          <h2>Find your way</h2>
+          <div class="site-footer-actions">
+            <a href="/regionals">Leagues</a>
+            <a href="/tournaments">Tournaments</a>
+            <a href="/rules">Rules</a>
+            <a href="/about">About</a>
+            ${state.user ? `<a href="/my-matches">My matches</a>` : `<a href="/sign-up">Join the league</a>`}
+          </div>
+        </div>
+      </div>
+      <p class="site-footer-copy">© 2026 The Social Hub Darts League. All rights reserved.</p>
+    </footer>`;
+}
+function topNavLink(href, label) {
+  const glow = href === "/announcements" && state.newsGlow;
+  const bubble = href === "/tournaments" ? Number(state.tournamentBubble) || 0 : 0;
+  const unread = href === "/my-matches" ? chatUnreadTotal() : 0;
+  const statsDue = href === "/my-matches" ? (state.statsAlerts || []).length : 0;
+  const badge = unread + statsDue || bubble;
+  const tone = glow ? "nav-news-glow" : navActive(href) ? "is-on" : "";
+  const text = badge ? `${esc(label)} <span class="nav-unread">${badge > 9 ? "9+" : badge}</span>` : esc(label);
+  return `<a href="${href}" class="desktop-tab ${tone}">${text}</a>`;
 }
 function newsCard(item, { canDelete = false, compact = false } = {}) {
   const fresh = newsTabShouldGlow([item]);
@@ -1646,13 +1692,14 @@ async function pageHome() {
     api("/api/ticker").catch(() => ({ items: [] })),
     api("/api/podium").catch(() => ({ events: [] })),
   ]);
-  let ticker = Array.isArray(tickerData.items) ? tickerData.items : [];
-  if (!ticker.length) ticker = [{ div: "PDC", text: "Upcoming live darts dates will appear here", live: false }];
-  const loop = [...ticker, ...ticker];
+  const ticker = Array.isArray(tickerData.items) ? tickerData.items.filter((item) => item?.text && !/watch this space/i.test(item.text)) : [];
+  const loop = ticker.length ? [...ticker, ...ticker] : [];
   const faq = content.content.faq || [];
+  const international = (regionals.regionals || []).find((r) => r.slug === "international") || (regionals.regionals || [])[0];
+  const comingSoon = (regionals.regionals || []).filter((r) => r.comingSoon);
   const homeNews = announcementsForHome(state.announcements || []);
   const homeNewsSection = homeNews.length
-    ? `<section class="home-news bg-background px-4 py-12 sm:px-6 sm:py-16">
+    ? `<section class="home-news px-4 py-12 sm:px-6 sm:py-16">
       <div class="mx-auto max-w-3xl">
         <p class="page-kicker text-center text-xs font-semibold gold">LEAGUE NEWS</p>
         <h2 class="page-title mt-2 text-center font-bold">Latest announcements</h2>
@@ -1662,15 +1709,23 @@ async function pageHome() {
       </div>
     </section>`
     : "";
+  const divisionButtons = (international?.leagues || [])
+    .map((l) => `<a href="${esc(l.href || `/regionals/international/leagues/${l.id}`)}" class="btn-ghost">${esc(divisionLabel(l))}</a>`)
+    .join("");
   return layout(
     `
-    <section class="relative flex min-h-[calc(100vh-3.5rem)] flex-col justify-end pb-24 pt-10">
-      <div class="relative z-10 px-4 sm:px-6 md:px-12">
+    <section class="home-hero relative px-4 sm:px-6 pb-10 pt-10 md:px-12">
+      <div class="relative z-10">
         <p class="page-kicker mb-3 text-xs font-semibold gold">THE SOCIAL HUB PRESENTS</p>
         <h1 class="hero-title max-w-xl font-extrabold tracking-tight">WHERE THE<br><span class="gold">CHAMPIONS</span><br>COMPETE</h1>
+        <p class="home-hero-copy mt-5 max-w-xl text-sm leading-relaxed text-white/90">${esc(content.content.hero_description)}</p>
+        <div class="mt-6 flex flex-wrap gap-3">
+          ${state.user ? `<a href="/my-matches" class="btn-gold">My matches</a><a href="/regionals/international" class="btn-ghost">View tables</a>` : `<a href="/sign-up" class="btn-gold">Join the league</a><a href="/regionals/international" class="btn-ghost">View tables</a>`}
+        </div>
       </div>
-      <p class="relative z-10 mx-auto mt-10 max-w-3xl px-4 text-center text-sm leading-relaxed text-white/80 sm:mt-16 sm:px-6">${esc(content.content.hero_description)}</p>
-      <div class="absolute bottom-0 left-0 right-0 overflow-hidden border-t border-white/10 bg-black/70">
+      ${
+        loop.length
+          ? `<div class="home-ticker mt-8 overflow-hidden border-t border-white/10 bg-black/50">
         <div class="ticker flex w-max gap-10 whitespace-nowrap py-2 text-xs font-semibold tracking-wider">
           ${loop
             .map(
@@ -1679,15 +1734,30 @@ async function pageHome() {
             )
             .join("")}
         </div>
-      </div>
+      </div>`
+          : ""
+      }
     </section>
     ${homePodium(podiumData)}
     ${homeHighlights(stats.highlights)}
     ${homeNewsSection}
-    <section class="bg-background px-4 py-12 sm:px-6 sm:py-20">
+    <section class="px-4 py-10 sm:px-6">
+      <div class="glass mx-auto max-w-5xl rounded-xl p-5 sm:p-6">
+        <p class="page-kicker text-xs font-semibold gold">INTERNATIONAL LEAGUE</p>
+        <h2 class="page-title mt-2 font-bold">TSH International divisions</h2>
+        <p class="mt-2 text-sm text-muted">Open a division to see the table and this week’s fixtures.</p>
+        <div class="home-division-grid mt-5">${divisionButtons || `<a href="/regionals" class="btn-gold">View leagues</a>`}</div>
+        ${
+          comingSoon.length
+            ? `<p class="mt-4 text-sm text-muted">${comingSoon.map((r) => esc(r.fullTitle || r.name)).join(" and ")} coming soon.</p>`
+            : ""
+        }
+      </div>
+    </section>
+    <section class="px-4 py-12 sm:px-6 sm:py-20">
       <div class="mx-auto max-w-5xl text-center">
-        <h2 class="page-title font-bold">TSH In Numbers</h2>
-        <p class="mt-3 text-muted">Live numbers from the current season.</p>
+        <h2 class="page-title font-bold home-copy-shadow">TSH In Numbers</h2>
+        <p class="mt-3 text-muted home-copy-shadow">Live numbers from the current season.</p>
         <p class="mt-2 text-xs gold">● Live data</p>
         <div class="mt-10 grid grid-cols-2 gap-4 md:grid-cols-4">
           ${homeStatCard(stats.activePlayers, "Active Players")}
@@ -1697,29 +1767,7 @@ async function pageHome() {
         </div>
       </div>
     </section>
-    <section class="bg-background px-4 pb-16 sm:px-6 sm:pb-20">
-      <div class="mx-auto max-w-5xl text-center">
-        <h2 class="page-title font-bold">Join Our Active Communities</h2>
-        <p class="mt-3 text-muted">${esc(content.content.communities_description)}</p>
-        <div class="mt-10 grid gap-4 md:grid-cols-3">
-          ${regionals.regionals
-            .map((r) => {
-              const body = `${crest(96, regionalCrest(r.slug))}<div class="min-w-0"><h3 class="text-xl font-bold">${esc(r.fullTitle)}</h3><p class="mt-2 text-sm text-muted">${
-                r.comingSoon ? "Regional league — coming soon." : `${esc(r.region)} — climb the divisions weekly.`
-              }</p>${r.comingSoon ? `<p class="mt-3 text-xs font-bold tracking-widest gold">COMING SOON</p>` : ""}</div>`;
-              return r.comingSoon
-                ? `<div class="community-card community-card-soon glass rounded-xl p-5 sm:p-6">${body}</div>`
-                : `<a href="/regionals/${r.slug}" class="community-card glass rounded-xl p-5 hover:border-primary sm:p-6">${body}</a>`;
-            })
-            .join("")}
-        </div>
-        <div class="mt-4 grid gap-4 md:grid-cols-2">
-          ${messengerCards(content.league)}
-          ${inviteShareCard()}
-        </div>
-      </div>
-    </section>
-    <section class="bg-background px-4 pb-16 sm:px-6 sm:pb-20">
+    <section class="px-4 pb-16 sm:px-6 sm:pb-20">
       <div class="mx-auto max-w-3xl">
         <h2 class="page-title text-center font-bold">Frequently Asked Questions</h2>
         <div class="mt-8 space-y-2" id="faq">
@@ -1732,22 +1780,6 @@ async function pageHome() {
         </div>
       </div>
     </section>
-    <footer class="border-t border-white/10 bg-[#07090f] px-4 py-10 sm:px-6 sm:py-12">
-      <div class="mx-auto grid max-w-5xl gap-8 md:grid-cols-2">
-        <div>
-          <img src="${CRESTS.main}" alt="TSH" class="mb-3" style="width:88px;height:88px;object-fit:contain">
-          <h3 class="text-lg font-bold">The Social Hub Darts League</h3>
-          <a class="mt-3 inline-block break-all text-sm gold" href="mailto:${esc(content.league?.email || "thesocialhubinformation@gmail.com")}">${esc(content.league?.email || "thesocialhubinformation@gmail.com")}</a>
-          ${communityInviteButtons(content.league)}
-        </div>
-        <div>
-          <h3 class="text-lg font-bold">Join the league</h3>
-          <p class="mt-3 text-sm text-muted">Free to enter. Create an account and we will place you by your DartCounter average.</p>
-          <div class="mt-4 flex flex-wrap gap-3"><a href="/sign-in" class="btn-ghost">SIGN IN</a><a href="/sign-up" class="btn-gold">SIGN UP</a><a href="/tournaments" class="btn-ghost">Tournaments</a><a href="/rules" class="btn-ghost">Rules</a></div>
-        </div>
-      </div>
-      <p class="mx-auto mt-10 max-w-5xl text-xs text-muted">© 2026 The Social Hub Darts League. All rights reserved.</p>
-    </footer>
   `,
     { home: true }
   );
@@ -1756,9 +1788,9 @@ async function pageHome() {
 async function pageRegionals() {
   const d = await api("/api/regionals");
   return layout(
-    `<div class="mx-auto max-w-xl px-4 py-10">
-      <a href="/" class="gold text-sm font-bold">← TSH</a>
-      ${panel(`<div class="text-center"><div class="gold mx-auto mb-3 text-xl">◎</div><h1 class="page-title font-extrabold tracking-widest">LEAGUES</h1><p class="mt-2 text-sm text-muted">TSH Darts League → International League now. Regionals coming soon.</p></div>`)}
+    `<div class="mx-auto max-w-3xl px-4 py-10">
+      <a href="/" class="gold text-sm font-bold">← Home</a>
+      ${panel(`<div class="text-center"><h1 class="page-title font-extrabold tracking-widest">LEAGUES</h1><p class="mt-2 text-sm text-muted">Open a division table. Europe and Americas are coming soon.</p></div>`)}
       <div class="mt-4 space-y-3">
         ${(d.regionals || [])
           .map((r) => {
@@ -1806,7 +1838,7 @@ async function pageRegional(slug) {
   if (r.comingSoon) {
     return layout(
       `<div class="mx-auto max-w-xl px-4 py-10">
-      <a href="/regionals" class="gold">← TSH · Regionals</a>
+      <a href="/regionals" class="gold">← Leagues</a>
       <div class="mt-2 text-xl font-bold">${esc(r.name)}</div>
       <p class="text-sm text-muted">${esc(r.fullTitle)} · coming soon</p>
       ${panel(`<div class="text-center"><img src="${CRESTS[regionalCrest(r.slug)]}" alt="${esc(r.fullTitle)}" class="crest-regional mx-auto"><div class="mt-3 text-sm font-bold tracking-[0.3em] gold">${esc(r.name.toUpperCase())}</div><p class="coming-soon-badge mt-4">Coming soon</p><p class="mt-4 text-sm text-muted">The International League is open now. This regional will launch later.</p></div>`, "mt-6")}
@@ -1815,23 +1847,12 @@ async function pageRegional(slug) {
     );
   }
   return layout(
-    `<div class="mx-auto max-w-xl px-4 py-10">
-      <a href="/regionals" class="gold">← TSH · Regionals</a>
-      <div class="mt-2 text-xl font-bold">${esc(r.name)}</div>
-      <p class="text-sm text-muted">${esc(r.fullTitle)} ${competitionKindLabel(r)}</p>
-      ${panel(`<div class="text-center"><img src="${CRESTS[regionalCrest(r.slug)]}" alt="${esc(r.fullTitle)}" class="crest-regional mx-auto"><div class="mt-3 text-sm font-bold tracking-[0.3em] gold">${esc(r.name.toUpperCase())}</div></div>`, "mt-6")}
+    `<div class="mx-auto max-w-3xl px-4 py-10">
+      <a href="/regionals" class="gold">← Leagues</a>
+      <div class="mt-2 text-xl font-bold">${esc(r.fullTitle || r.name)}</div>
+      <p class="text-sm text-muted">${esc(competitionKindLabel(r) || "International League")}</p>
       ${regionalTimezoneAck(r)}
-      <a href="/rules" class="glass mt-3 flex items-center justify-between gap-3 rounded-xl px-4 py-4 sm:px-5"><span class="min-w-0">📘 ${esc(r.fullTitle)} Rules</span><span class="shrink-0 text-sm text-muted">Read more ></span></a>
-      <div class="mt-4 region-stat-grid">
-        ${[
-          [d.counts.players, "PLAYERS"],
-          [d.counts.teams, "TEAMS"],
-          [d.counts.leagues, "DIVISIONS"],
-        ]
-          .map(([v, l]) => panel(`<div class="text-center"><div class="text-3xl font-extrabold">${v}</div><div class="mt-1 text-[11px] tracking-widest text-muted">${l}</div></div>`))
-          .join("")}
-      </div>
-      <h2 class="mt-10 text-sm font-bold tracking-widest gold">DIVISIONS</h2>
+      <h2 class="mt-8 text-sm font-bold tracking-widest gold">DIVISIONS</h2>
       <div class="mt-3 space-y-3">
         ${d.leagues
           .map(
@@ -1842,6 +1863,15 @@ async function pageRegional(slug) {
           )
           .join("")}
       </div>
+      <div class="mt-6 region-stat-grid">
+        ${[
+          [d.counts.players, "PLAYERS"],
+          [d.counts.leagues, "DIVISIONS"],
+        ]
+          .map(([v, l]) => panel(`<div class="text-center"><div class="text-3xl font-extrabold">${v}</div><div class="mt-1 text-[11px] tracking-widest text-muted">${l}</div></div>`))
+          .join("")}
+      </div>
+      <a href="/rules" class="glass mt-4 flex items-center justify-between gap-3 rounded-xl px-4 py-4 sm:px-5"><span class="min-w-0">${esc(r.fullTitle)} Rules</span><span class="shrink-0 text-sm text-muted">Read more</span></a>
     </div>`,
     { arena: true }
   );
@@ -1855,11 +1885,43 @@ async function pageLeague(slug, id) {
       <div class="flex flex-wrap items-center gap-2 text-sm font-bold">
         <a href="/" class="gold">TSH</a>
         <span class="text-muted">/</span>
-        <a href="/regionals" class="gold">Regionals</a>
+        <a href="/regionals" class="gold">Leagues</a>
         <span class="text-muted">/</span>
         <a href="/regionals/${slug}" class="gold inline-flex items-center gap-2">${crest(28, regionalCrest(slug))} ${esc(d.regional?.name || d.regional?.fullTitle || "")}</a>
       </div>
-      ${panel(`<div class="text-center"><h1 class="page-title font-extrabold tracking-widest">${esc((d.league.displayName || d.league.name || "").toUpperCase())}</h1><p class="mt-2 text-sm text-muted">${esc(d.league.format)} · 1 point per leg won + 2 for the match win</p></div>`, "mt-4")}
+      <div class="mt-4 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 class="page-title font-extrabold tracking-widest">${esc((d.league.displayName || d.league.name || "").toUpperCase())}</h1>
+          <p class="mt-2 text-sm text-muted">${esc(d.league.format)} · 1 point per leg won + 2 for the match win</p>
+        </div>
+        <div class="flex gap-2">
+          <a href="/regionals/${slug}/leagues/${id}" class="${tab === "table" ? "btn-gold" : "btn-ghost"}">TABLE</a>
+          <a href="/regionals/${slug}/leagues/${id}?tab=fixtures" class="${tab === "fixtures" ? "btn-gold" : "btn-ghost"}">FIXTURES</a>
+        </div>
+      </div>
+      ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
+      ${state.notice ? `<p class="mt-3 text-sm gold">${esc(state.notice)}</p>` : ""}
+      ${
+        tab === "fixtures"
+          ? `<div class="mt-4 space-y-4">${
+              d.fixtures.length
+                ? `${weeklyReleaseNote(d)}${fixturesWeekBoard(slug, id, d.fixtures)}`
+                : weeklyReleaseNote(d, {
+                    empty: true,
+                    emptyFallback: "No fixtures yet. Division admins can generate a season from the Admin desk.",
+                  })
+            }</div>`
+          : `<div class="glass table-wrap mt-4 rounded-xl"><table><thead><tr>${["#", "Player", "Pts", "P", "W", "L", "Avg", "180s", "LF", "LA", "+/-"].map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${standingRows(d.standings)
+              .map(
+                (row) =>
+                  `<tr${row.injured ? ' class="is-injured"' : ""}><td class="gold">${row.rank}</td><td><a href="/player/${row.playerId}" class="inline-flex items-center gap-2">${avatarImg({ id: row.playerId, name: row.name, nickname: row.nickname, hasAvatar: row.hasAvatar, avatarUrl: row.hasAvatar ? `/api/users/${row.playerId}/avatar` : "" }, 28)}${esc(row.name)}</a>${row.injured ? ` <span class="text-xs uppercase tracking-widest text-muted">Injured</span>` : ""}</td><td class="gold font-bold">${row.points}</td><td>${row.played}</td><td>${row.won}</td><td>${row.lost}</td><td>${Number(row.avg || 0).toFixed(1)}</td><td>${row.oneEighties || 0}</td><td>${row.legsFor}</td><td>${row.legsAgainst}</td><td>${row.diff}</td></tr>`
+              )
+              .join("")}</tbody></table>${
+                (d.standings || []).length
+                  ? ""
+                  : `<p class="px-4 py-3 text-sm text-muted">No players on this table yet.</p>`
+              }${(d.standings || []).some((row) => row.injured) ? `<p class="mt-2 text-xs text-muted">* is an injured player and is not given a place. Admin shows how many of those spots still need to be filled.</p>` : ""}</div>`
+      }
       ${panel(
         (d.divisionAdmins || []).length
           ? `<div class="text-xs font-bold tracking-widest gold">THE ADMIN</div>
@@ -1871,7 +1933,7 @@ async function pageLeague(slug, id) {
                     ${avatarImg(a, 48)}
                     <div>
                       <div class="font-semibold">${esc(a.nickname || a.name)}</div>
-                      <div class="text-sm text-muted">${esc(a.name)}${a.email ? ` · ${esc(a.email)}` : ""}${hasRole(a, "head_admin") ? " · Head Admin" : ""}</div>
+                      <div class="text-sm text-muted">${esc(a.name)}${hasRole(a, "head_admin") ? " · Head Admin" : ""}</div>
                     </div>
                   </a>`
               )
@@ -1887,29 +1949,6 @@ async function pageLeague(slug, id) {
               "mt-4"
             )
           : ""
-      }
-      <div class="mt-4 flex gap-2">
-        <a href="/regionals/${slug}/leagues/${id}" class="${tab === "table" ? "btn-gold" : "btn-ghost"}">TABLE</a>
-        <a href="/regionals/${slug}/leagues/${id}?tab=fixtures" class="${tab === "fixtures" ? "btn-gold" : "btn-ghost"}">FIXTURES</a>
-      </div>
-      ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
-      ${state.notice ? `<p class="mt-3 text-sm gold">${esc(state.notice)}</p>` : ""}
-      ${
-        tab === "fixtures"
-          ? `<div class="mt-4 space-y-4">${
-              d.fixtures.length
-                ? `${weeklyReleaseNote(d)}${fixturesWeekBoard(slug, id, d.fixtures)}`
-                : weeklyReleaseNote(d, {
-                    empty: true,
-                    emptyFallback: "No fixtures yet. Division admins can generate a season from the Admin desk.",
-                  })
-            }</div>`
-          : `<div class="glass table-wrap mt-4 rounded-xl"><table><thead><tr>${["#", "Player", "P", "W", "L", "LF", "LA", "+/-", "Pts", "Avg", "180s"].map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${standingRows(d.standings)
-              .map(
-                (row) =>
-                  `<tr${row.injured ? ' class="is-injured"' : ""}><td class="gold">${row.rank}</td><td><a href="/player/${row.playerId}" class="inline-flex items-center gap-2">${avatarImg({ id: row.playerId, name: row.name, nickname: row.nickname, hasAvatar: row.hasAvatar, avatarUrl: row.hasAvatar ? `/api/users/${row.playerId}/avatar` : "" }, 28)}${esc(row.name)}</a>${row.injured ? ` <span class="text-xs uppercase tracking-widest text-muted">Injured</span>` : ""}</td><td>${row.played}</td><td>${row.won}</td><td>${row.lost}</td><td>${row.legsFor}</td><td>${row.legsAgainst}</td><td>${row.diff}</td><td class="gold font-bold">${row.points}</td><td>${Number(row.avg || 0).toFixed(1)}</td><td>${row.oneEighties || 0}</td></tr>`
-              )
-              .join("")}</tbody></table>${(d.standings || []).some((row) => row.injured) ? `<p class="mt-2 text-xs text-muted">* is an injured player and is not given a place. Admin shows how many of those spots still need to be filled.</p>` : ""}</div>`
       }
     </div>`,
     { arena: true }
@@ -1951,6 +1990,7 @@ async function pagePlayers() {
       <p class="page-kicker text-xs font-semibold gold">TSH DARTS LEAGUE</p>
       <h1 class="page-title mt-2 font-extrabold">Players</h1>
       <p class="mt-2 text-sm text-muted">Everyone placed in a division. Select a name to open their profile.</p>
+      <p class="mt-3"><a href="/regionals/international" class="btn-ghost">View division tables</a></p>
       ${blocks || `<p class="mt-6 text-sm text-muted">No divisions yet.</p>`}
     </div>`,
     { arena: true }
@@ -2168,7 +2208,7 @@ function pageSignUp() {
   const s = state.signup;
   const step = s.step || 1;
   const total = 5;
-  const labels = ["Account", "Leagues", "DartCounter", "Nickname", "3DA"];
+  const labels = ["Account", "League", "App", "Nickname", "3DA"];
   const dots = labels
     .map((label, i) => {
       const n = i + 1;
@@ -2405,7 +2445,10 @@ async function pageDashboard() {
         ${panel(`<div class="text-xs tracking-widest text-muted">TO VERIFY</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => needsMyVerify(f)).length}</div>`)}
         ${panel(`<div class="text-xs tracking-widest text-muted">AWAITING ADMIN</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => f.status === "submitted").length}</div>`)}
       </div>
-      <a href="/my-matches" class="mt-6 inline-block text-sm font-bold tracking-widest gold">OPEN MY MATCHES →</a>
+      <div class="mt-6 flex flex-wrap gap-3">
+        <a href="/my-matches" class="btn-gold">My matches</a>
+        <a href="/regionals/international" class="btn-ghost">View tables</a>
+      </div>
       ${
         !state.dartcounterSignIn
           ? ""
@@ -2554,7 +2597,7 @@ async function pageMyMatches() {
   return layout(
     `<div class="mx-auto max-w-3xl px-4 py-10">
       <h1 class="page-title font-extrabold">My Matches</h1>
-      <p class="mt-2 text-sm text-muted">The home player proposes a date and time. After the visiting player accepts, either player uploads both DartCounter screenshots and types the match stats. The other player verifies those numbers. A division admin then approves them onto the league table. Open the chat icon on a pending match to agree when to play. Your opponent is notified when you send a message.</p>
+      <p class="mt-2 text-sm text-muted">Open a match to arrange a time, upload screenshots, and verify the result. Use the chat icon to message your opponent.</p>
       ${statsAlertBanner()}
       ${chatNoticeBanner()}
       ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
@@ -4566,7 +4609,7 @@ async function pageTournaments() {
   return layout(
     `<div class="mx-auto max-w-3xl px-4 py-10">
       <h1 class="page-title font-extrabold">Tournaments</h1>
-      <p class="mt-2 text-sm text-muted">Sign up for a scheduled tournament. Owners and head admins can post an open event or limit it to chosen divisions. A division admin posts for their own players only. Doubles can build even teams, draw random mixed pairs around a cutoff, or let players choose a partner. Signups can be split into separate brackets by average or by division. The name wheel is optional. Random doubles gives each side of the cutoff its own wheel, and those wheels spin in order. An open singles field can be Luck of the Draw.</p>
+      <p class="mt-2 text-sm text-muted">Open a tournament to sign up.${d.canManage ? " Staff can post a new event from this page." : ""}</p>
       ${pageFlash()}
       ${d.canManage ? tournamentPostForm(d) : ""}
       <div class="mt-6 space-y-3">${cards || `<p class="text-sm text-muted">No tournaments posted yet.</p>`}</div>
@@ -5031,6 +5074,11 @@ async function render() {
 }
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.menu) {
+    state.menu = false;
+    render();
+    return;
+  }
   if (e.key !== "Escape" || !state.chatOpen) return;
   state.chatOpen = null;
   state.chatPopup = null;
@@ -5321,6 +5369,10 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.closest("[data-act=close-menu]")) {
     state.menu = false;
+    render();
+  }
+  if (e.target.closest("[data-act=toggle-notice]")) {
+    state.noticeOpen = !state.noticeOpen;
     render();
   }
   if (e.target.closest("[data-act=logout]")) {
