@@ -101,17 +101,15 @@ try {
   check("me is no longer pending after join", meDone.data.user?.communityJoinPending === false);
 
   const appJs = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
-  const homeChunk = appJs.slice(appJs.indexOf("Join Our Active Communities"), appJs.indexOf("Frequently Asked Questions"));
-  const messengerCall = homeChunk.indexOf("messengerCards(");
-  const inviteCard = homeChunk.indexOf("inviteShareCard(");
-  check("home renders Messenger group cards", messengerCall >= 0);
-  check("home invite card sits with the community cards", inviteCard > messengerCall);
-  check("home has no Discord community card", !homeChunk.includes("League Discord") && !homeChunk.includes("Open Discord"));
+  const footerChunk = appJs.slice(appJs.indexOf("function siteFooter"), appJs.indexOf("function topNavLink"));
+  check("footer keeps Messenger and invite links", footerChunk.includes("communityInviteButtons") && appJs.includes("function communityInviteButtons"));
+  check("home does not repeat the community cards", !appJs.includes("Join Our Active Communities") && !appJs.includes("messengerCards(content.league)"));
+  check("home has no Discord community card", !appJs.includes("League Discord") && !appJs.includes("Open Discord"));
   check("app includes both Messenger invite URLs", appJs.includes(FRIENDLIES_HREF) && appJs.includes(TSH_GROUP_HREF));
   check("app has no league Discord invite", !appJs.includes("discord.gg/PjXMqRQCfS"));
 
-  const navChunk = appJs.slice(appJs.indexOf("function communityNavLinks"), appJs.indexOf("function userLeagueIds"));
-  check("sidebar lists Waiting List and General Chat", navChunk.includes("m.shortLabel") && navChunk.includes("Invite a player") && appJs.includes('shortLabel: "TSH Waiting List"') && appJs.includes('shortLabel: "TSH General Chat"'));
+  const navChunk = appJs.slice(appJs.indexOf("function layout("), appJs.indexOf("function esc("));
+  check("sidebar no longer repeats Messenger links", !navChunk.includes("communityNavLinks") && appJs.includes('shortLabel: "TSH Waiting List"') && appJs.includes('shortLabel: "TSH General Chat"'));
   check("sidebar has no Discord server link", !navChunk.includes(">Discord</a>"));
 
   const joinChunk = appJs.slice(appJs.indexOf("function pageJoinCommunity"), appJs.indexOf("function pageInvite"));
