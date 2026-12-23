@@ -7,6 +7,14 @@ import { getPdcTicker, warmPdcTicker } from "./pdcTicker.js";
 import { roundRobinWeeks, addDays, pairingKey } from "./season.js";
 import { fillMissingRosterByes } from "./rosterFixtures.js";
 import { giveHarleyWeekOneToJamie } from "./harleyWeekOne.js";
+import {
+  clearSeatClaim,
+  notePublishedResult,
+  rememberClaimedSeat,
+  repairBorrowedDivisionFiveSeat,
+  restoreInheritedSeat,
+  shouldRestoreInheritedSeat,
+} from "./seatInherit.js";
 import { alignLaggingDivisionWeeks } from "./fixtureCalendar.js";
 import {
   applyHolidayHold,
@@ -1445,10 +1453,14 @@ function undoByeAward(fixture) {
   clearMatchStats(fixture);
   return true;
 }
-function rememberVacatedSeat(byLeague, leagueId, seat) {
+function rememberVacatedSeat(byLeague, leagueId, seat, owner) {
   const lid = Number(leagueId);
   const bucket = byLeague.get(lid) || [];
-  bucket.push(seat);
+  bucket.push({
+    ...seat,
+    ownerId: Number(owner?.userId) || null,
+    ownerName: owner?.name || "Player",
+  });
   byLeague.set(lid, bucket);
 }
 function vacatePlayerFixtures(db, user, leagueId) {
@@ -1463,12 +1475,24 @@ function vacatePlayerFixtures(db, user, leagueId) {
     if (!side) continue;
     if (onlyLeague && Number(fixture.leagueId) !== onlyLeague) continue;
     if (fixture.status === "played") {
+      // A player who only borrowed this seat, and never played the match,
+      // gives the result back to the player who left it.
+      if (shouldRestoreInheritedSeat(db, fixture, side, user)) {
+        const origin = restoreInheritedSeat(db, fixture, side);
+        rememberVacatedSeat(
+          byLeague,
+          fixture.leagueId,
+          { fixtureId: fixture.id, side, played: Boolean(origin?.played) },
+          { userId: origin?.userId, name: origin?.name || label }
+        );
+        continue;
+      }
       // The score stays on this fixture, so a move still shows on the new
       // table until the seat is filled. The next player inherits every
       // decided result on the spot, back to week 1.
       if (side === "home") fixture.homeArchiveName = label;
       else fixture.awayArchiveName = label;
-      rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: true });
+      rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: true }, { userId: uid, name: label });
       continue;
     }
     const otherSide = otherFixtureSide(side);
@@ -1483,7 +1507,7 @@ function vacatePlayerFixtures(db, user, leagueId) {
     releaseOpenMatch(fixture);
     if (side === "home") fixture.homeId = null;
     else fixture.awayId = null;
-    rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: false });
+    rememberVacatedSeat(byLeague, fixture.leagueId, { fixtureId: fixture.id, side, played: false }, { userId: uid, name: label });
   }
   if (dropped.length) {
     const gone = new Set(dropped);
@@ -1493,30 +1517,39 @@ function vacatePlayerFixtures(db, user, leagueId) {
   let byes = 0;
   for (const [lid, seats] of byLeague) {
     if (!seats.length) continue;
-    const existing = db.vacantSlots.find((slot) => Number(slot.leagueId) === Number(lid) && Number(slot.userId) === uid);
-    const added = [];
-    if (existing) {
-      const seen = new Set((existing.seats || []).map((seat) => vacantSeatKey(seat)));
-      for (const seat of seats) {
-        const key = vacantSeatKey(seat);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        existing.seats.push(seat);
-        added.push(seat);
-      }
-      if (label && existing.name === "Player") existing.name = label;
-    } else {
-      db.vacantSlots.push({
-        id: nextId(db.vacantSlots),
-        leagueId: lid,
-        userId: uid,
-        name: label,
-        createdAt: new Date().toISOString(),
-        seats,
-      });
-      added.push(...seats);
+    const groups = new Map();
+    for (const seat of seats) {
+      const ownerId = Number(seat.ownerId) || uid;
+      const group = groups.get(ownerId) || { userId: ownerId, name: seat.ownerName || label, seats: [] };
+      group.seats.push({ fixtureId: seat.fixtureId, side: seat.side, played: Boolean(seat.played) });
+      groups.set(ownerId, group);
     }
-    byes += added.filter((seat) => !seat.played).length;
+    for (const group of groups.values()) {
+      const existing = db.vacantSlots.find((slot) => Number(slot.leagueId) === Number(lid) && Number(slot.userId) === Number(group.userId));
+      const added = [];
+      if (existing) {
+        const seen = new Set((existing.seats || []).map((seat) => vacantSeatKey(seat)));
+        for (const seat of group.seats) {
+          const key = vacantSeatKey(seat);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          existing.seats.push(seat);
+          added.push(seat);
+        }
+        if (group.name && existing.name === "Player") existing.name = group.name;
+      } else {
+        db.vacantSlots.push({
+          id: nextId(db.vacantSlots),
+          leagueId: lid,
+          userId: group.userId,
+          name: group.name,
+          createdAt: new Date().toISOString(),
+          seats: group.seats,
+        });
+        added.push(...group.seats);
+      }
+      byes += added.filter((seat) => !seat.played).length;
+    }
   }
   return byes;
 }
@@ -1782,6 +1815,7 @@ function claimVacantSeat(db, user, leagueId) {
     }
     if (awardedToOpenSide || ((seat.played || fixture.status === "played") && !fixture.byeAwarded)) {
       writeFixtureSide(fixture, seat.side, user.id);
+      rememberClaimedSeat(fixture, seat.side, slot, samePlayer, awardedToOpenSide);
       // The scoreline stays, so the win or loss moves with the legs. Average,
       // 180s, checkout, and visit bands from the player who left do not move.
       // The same player taking their seat back keeps those stats. The
@@ -1792,6 +1826,7 @@ function claimVacantSeat(db, user, leagueId) {
       continue;
     }
     writeFixtureSide(fixture, seat.side, user.id);
+    rememberClaimedSeat(fixture, seat.side, slot, samePlayer, false);
     const opponentId = fixtureSidePlayerId(fixture, otherFixtureSide(seat.side));
     if (opponentId) {
       fixture.bye = false;
@@ -2118,6 +2153,7 @@ function migrate(db) {
   // Jamie is already on Harley's week 1 result before the roster bye pass,
   // so that pass does not invent a second week 1 game for him.
   if (giveHarleyWeekOneToJamie(db)) changed = true;
+  if (repairBorrowedDivisionFiveSeat(db)) changed = true;
   // One pass: a roster player who is the only name missing from an existing
   // week gets that week as a bye. Played scores are not rewritten here.
   if (!structureState(db).rosterWeekByesFilled) {
@@ -4785,6 +4821,7 @@ async function handleApi(req, res, url) {
       if (legsError) return json(res, 400, { ok: false, error: legsError });
       const wasPlayed = fixture.status === "played";
       applyMatchStats(fixture, body);
+      notePublishedResult(fixture, wasPlayed);
       fixture.byeAwarded = false;
       fixture.byeAwardedAt = null;
       fixture.status = "played";
@@ -4895,6 +4932,7 @@ async function handleApi(req, res, url) {
       if (!u) return json(res, 400, { ok: false, error: "Player not found" });
       if (isOwner(u)) return json(res, 400, { ok: false, error: "Owners cannot be deleted here" });
       if (u.avatarFile) removeUpload(u.avatarFile);
+      unplaceUserFromLeagues(u);
       const byes = vacatePlayerFixtures(db, u, 0);
       db.applications = db.applications.filter((a) => a.userId !== u.id);
       db.adminProfiles = (db.adminProfiles || []).filter((p) => Number(p.userId) !== Number(u.id));
@@ -5019,6 +5057,8 @@ async function handleApi(req, res, url) {
       if (homeBye && awayBye) return json(res, 400, { ok: false, error: "A bye needs one player" });
       const provisionalBye = Boolean(fixture.byeAwarded);
       const played = fixture.status === "played" && !provisionalBye;
+      const previousHomeId = fixture.homeId;
+      const previousAwayId = fixture.awayId;
       if (played && (homeBye || awayBye)) return json(res, 400, { ok: false, error: "A played match needs both players" });
       const resolveSide = (raw, isBye) => {
         if (isBye) return { user: null };
@@ -5057,11 +5097,14 @@ async function handleApi(req, res, url) {
         fixture.status = "scheduled";
         fixture.notify = freshFixtureNotify();
       }
+      if (Number(fixture.homeId) !== Number(previousHomeId)) clearSeatClaim(fixture, "home");
+      if (Number(fixture.awayId) !== Number(previousAwayId)) clearSeatClaim(fixture, "away");
       if (played && legsSent) {
         fixture.homeLegs = Number(body.homeLegs);
         fixture.awayLegs = Number(body.awayLegs);
         fixture.status = "played";
         fixture.bye = false;
+        notePublishedResult(fixture, true);
       }
       const homeLabel = homeBye ? "Bye" : homeSide.user.name;
       const awayLabel = awayBye ? "Bye" : awaySide.user.name;

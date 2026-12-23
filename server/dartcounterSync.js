@@ -1,4 +1,5 @@
 import { decryptToken } from "./tokenCrypto.js";
+import { notePublishedResult } from "./seatInherit.js";
 import { getMatchDetail, listVerifiedMatches, matchListId, matchListPlayedAt } from "./dartcounterClient.js";
 import { legWinsFromDetail, roundStat, statsFromMatchDetail } from "./dartcounterStats.js";
 
@@ -257,6 +258,7 @@ function applyDartcounterLeagueResult(fixture, home, away, agreedDate, nowIso) {
   fixture.status = "played";
   fixture.confirmedAt = nowIso;
   fixture.resultSource = "dartcounter";
+  notePublishedResult(fixture, false);
   fixture.extractedStats = fixture.extractedStats ? { ...fixture.extractedStats, pending: false } : null;
   return true;
 }
