@@ -146,8 +146,15 @@ try {
     appJs.includes("function playerChatNotices") &&
       appJs.includes("item.notify !== false") &&
       /function chatUnreadTotal\(\) \{\s*return playerChatNotices\(\)/.test(appJs) &&
-      /function chatNoticeBanner\(\) \{\s*const items = playerChatNotices\(\);/.test(appJs) &&
-      /function headerChatLink\(\) \{\s*if \(!state\.user\) return "";\s*const count = chatUnreadTotal\(\);/.test(appJs)
+      /function chatNoticeBanner\(\) \{\s*const items = playerChatNotices\(\);/.test(appJs)
+  );
+  check(
+    "the header chat bubble counts Main chat, division chats, and arrange chats",
+    appJs.includes("function headerChatUnreadTotal") &&
+      appJs.includes("chatUnreadTotal() + divisionChatUnreadTotal()") &&
+      appJs.includes('data-act="toggle-chat-menu"') &&
+      appJs.includes("ARRANGE CHATS") &&
+      /function headerChatLink\(\) \{\s*if \(!state\.user\) return "";\s*const count = headerChatUnreadTotal\(\);/.test(appJs)
   );
   check(
     "fixture chat icons still show an unread mark for staff",
