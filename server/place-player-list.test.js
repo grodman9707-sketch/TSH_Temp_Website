@@ -47,7 +47,7 @@ check(
 
 const appJs = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
 const placeStart = appJs.indexOf('id: "place-player"');
-const placeForm = appJs.slice(placeStart, appJs.indexOf('data-form="FIXTURES"', placeStart));
+const placeForm = appJs.slice(placeStart, appJs.indexOf('id: "owner-override"', placeStart));
 check("place form lists the unplaced choices", placeForm.includes("placeChoices.map(placePlayerOption)"));
 check("place form does not list every account", !placeForm.includes("everyone.map(playerOption)"));
 check("place form explains the 3DA list", placeForm.includes("each once, with their 3DA"));

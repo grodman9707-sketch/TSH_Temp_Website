@@ -55,6 +55,7 @@ const state = {
   structureAddOpen: false,
   editingDivisionId: null,
   deskFolds: {},
+  deskTab: "matches",
   manageLeagueOpenIds: [],
   noticeLeagueOpenIds: [],
   noticeFixtureId: null,
@@ -1139,7 +1140,7 @@ window.addEventListener("popstate", () => {
   render();
 });
 window.addEventListener("resize", () => {
-  if (document.querySelector(".desk-jump")) syncDeskJumpOffset();
+  if (document.querySelector(".desk-tabs")) syncDeskJumpOffset();
 });
 document.addEventListener(
   "toggle",
@@ -3254,68 +3255,46 @@ function collapsiblePanel({ id, title, body, extra = "", meta = "", startOpen = 
     <div class="desk-box-body">${body}</div>
   </details>`;
 }
-function deskJumpGroups(d, { pending, review }) {
-  const groups = [];
-  if (d.approvals && d.approvals.length) {
-    groups.push({
-      label: "Now",
-      items: [{ id: "pending-approvals", label: "Approvals", count: d.approvals.length }],
-    });
-  }
-  const matches = [
-    { id: "approve-stats", label: "Approve stats", count: review.length },
-    { id: "fixtures", label: "Fixtures" },
-    { id: "fixture-notices", label: "Notices" },
-  ];
-  if (d.isOwner) matches.push({ id: "manage-fixtures", label: "Manage fixtures" });
-  if (d.canOverride) matches.push({ id: "overwrite-stats", label: d.isOwner ? "Overwrite stats" : "Override stats" });
-  groups.push({ label: "Matches", items: matches });
-  const players = [
-    { id: "pending-signups", label: "Reserve", count: pending.length },
-    { id: "league-requests", label: "Requests", count: (d.leagueRequests || []).length },
-    { id: "place-player", label: "Place a player" },
-  ];
-  if (d.isOwner) players.push({ id: "owner-override", label: "Player override" });
-  groups.push({ label: "Players", items: players });
-  const staff = [];
-  if (d.isOwner) staff.push({ id: "owners", label: "Owners" });
-  staff.push({ id: "contact-cards", label: "Contact" });
-  if (d.isOwner) staff.push({ id: "staff-activity", label: "Staff log" });
-  if (d.isOwner) staff.push({ id: "head-admins", label: "Head Admins" });
-  if (d.isOwner || d.isHeadAdmin) staff.push({ id: "division-admins", label: "Division Admins" });
-  groups.push({ label: "Staff", items: staff });
-  const league = [];
-  if (d.isOwner) league.push({ id: "regions", label: "Regions" });
-  league.push({ id: "post-announcement", label: "News" });
-  league.push({ id: "email-notifications", label: "Alerts" });
-  groups.push({ label: "League", items: league });
-  return groups;
+function deskTabIds() {
+  return ["matches", "players", "staff", "league"];
 }
-function deskJumpNav(d, counts) {
-  const groups = deskJumpGroups(d, counts);
-  return `<nav class="desk-jump glass" aria-label="Admin desk sections">
-    <p class="desk-jump-kicker">Jump to a desk tool</p>
-    <p class="desk-jump-hint">Swipe sideways for more tools</p>
-    <div class="desk-jump-groups">
-      ${groups
-        .map(
-          (group) => `<div class="desk-jump-group">
-            <span class="desk-jump-label">${esc(group.label)}</span>
-            <div class="desk-jump-links">
-              ${group.items
-                .map((item) => {
-                  const count = Number(item.count) || 0;
-                  return `<a href="#${esc(item.id)}" class="desk-jump-link${count ? " has-count" : ""}" data-desk-jump="${esc(item.id)}">${esc(item.label)}${
-                    count ? `<span class="desk-jump-count">${count}</span>` : ""
-                  }</a>`;
-                })
-                .join("")}
-            </div>
-          </div>`
-        )
-        .join("")}
-    </div>
-  </nav>`;
+function currentDeskTab() {
+  return deskTabIds().includes(state.deskTab) ? state.deskTab : "matches";
+}
+function deskTabs(d, { pending, review }) {
+  const tab = currentDeskTab();
+  const items = [
+    ["matches", "Matches", review.length],
+    ["players", "Players", pending.length + (d.leagueRequests || []).length],
+    ["staff", "Staff", 0],
+    ["league", "League", 0],
+  ];
+  return `<div class="desk-tabs glass" role="tablist" aria-label="Admin desk">
+    ${items
+      .map(([id, label, count]) => {
+        const on = tab === id;
+        return `<button type="button" class="desk-tab${on ? " is-on" : ""}" role="tab" aria-selected="${on ? "true" : "false"}" data-desk-tab-btn="${id}">${label}${
+          count ? `<span class="desk-tab-count">${count}</span>` : ""
+        }</button>`;
+      })
+      .join("")}
+  </div>`;
+}
+function deskTabPanel(id, html) {
+  const on = currentDeskTab() === id;
+  return `<div class="desk-tab-panel" data-desk-panel="${id}" role="tabpanel"${on ? "" : " hidden"}>${html}</div>`;
+}
+function setDeskTab(tab) {
+  const next = deskTabIds().includes(tab) ? tab : "matches";
+  state.deskTab = next;
+  document.querySelectorAll("[data-desk-tab-btn]").forEach((btn) => {
+    const on = btn.getAttribute("data-desk-tab-btn") === next;
+    btn.classList.toggle("is-on", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("[data-desk-panel]").forEach((panel) => {
+    panel.hidden = panel.getAttribute("data-desk-panel") !== next;
+  });
 }
 function syncDeskJumpOffset() {
   const header = document.querySelector(".site-nav");
@@ -3324,16 +3303,18 @@ function syncDeskJumpOffset() {
 }
 function deskScrollOffset() {
   const header = document.querySelector(".site-nav");
-  const jump = document.querySelector(".desk-jump");
+  const tabs = document.querySelector(".desk-tabs");
   const headerH = header ? header.getBoundingClientRect().height : 70;
-  const jumpH = jump ? jump.getBoundingClientRect().height : 0;
-  return headerH + jumpH + 12;
+  const tabsH = tabs ? tabs.getBoundingClientRect().height : 0;
+  return headerH + tabsH + 12;
 }
 function revealDeskSection(id) {
   const key = String(id || "").replace(/^#/, "");
   if (!key) return false;
   const el = document.getElementById(key);
   if (!el) return false;
+  const panel = el.closest("[data-desk-panel]");
+  if (panel) setDeskTab(panel.getAttribute("data-desk-panel"));
   const folds = [];
   if (el instanceof HTMLDetailsElement) folds.push(el);
   el.querySelectorAll(":scope > details[data-desk-fold], details.desk-box[data-desk-fold]").forEach((fold) => {
@@ -3671,8 +3652,7 @@ async function pageAdmin() {
       })
     : "";
   const ownerSection = d.isOwner
-    ? `${structurePanel}
-      ${collapsiblePanel({
+    ? `${collapsiblePanel({
         id: "head-admins",
         title: "Head Admins",
         extra: "mt-4",
@@ -3780,7 +3760,7 @@ async function pageAdmin() {
   const announcementPanel = collapsiblePanel({
     id: "post-announcement",
     title: "Post announcement",
-    extra: "mt-4",
+    extra: "mt-6",
     meta: d.isOwner || d.isHeadAdmin ? `${publishedCount} published` : "",
     body: `<p class="mt-1 text-sm text-muted">Owners, Head Admins, and Division Admins can publish. Only owners and Head Admins can delete. Use the buttons to center, indent, add paragraphs, or drop in emojis.</p>
         <form class="mt-3 space-y-3" data-form="NEWS">
@@ -3828,15 +3808,15 @@ async function pageAdmin() {
             : `Confirm results for ${esc(d.leagues[0]?.title || "your league")}.`
       }</p>
       <p class="mt-3"><a href="/tournaments" class="text-sm font-bold tracking-widest gold">TOURNAMENTS →</a></p>
+      <p class="mt-2 text-sm text-muted">Open a tab for matches, players, staff, or league tools.</p>
       ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
       ${state.notice ? `<p class="mt-3 gold">${esc(state.notice)}</p>` : ""}
-      ${deskJumpNav(d, { pending, review })}
+      ${approvalsSection}
+      ${deskTabs(d, { pending, review })}
       ${divisionChatPanel()}
-      ${ownersPanel}
-      ${panel(`<h2 class="text-lg font-bold">Contact cards</h2>
-        <p class="mt-1 text-sm text-muted">Each staff member has one Contact card. Owners who also run a league show Owner and Admin together. Edit the contact email from the Player Hub. The cards appear on About Us.</p>
-        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6", "contact-cards")}
-      ${announcementPanel}
+      ${deskTabPanel(
+        "matches",
+        `
       <div class="mt-6 grid gap-4 md:grid-cols-4" id="desk-stats">
         ${[
           [d.stats.activePlayers, "PLAYERS", "place-player"],
@@ -3850,10 +3830,6 @@ async function pageAdmin() {
           )
           .join("")}
       </div>
-      ${d.isOwner ? staffActivityPanel(activity) : ""}
-      ${approvalsSection}
-      ${ownerSection}
-      ${headAdminSection}
       ${collapsiblePanel({
         id: "approve-stats",
         title: "Approve match stats",
@@ -3871,6 +3847,75 @@ async function pageAdmin() {
           </form>`,
         })}`,
       })}
+      ${collapsiblePanel({
+        id: "fixtures",
+        title: "Fixtures",
+        extra: "mt-4",
+        body: `<p class="mt-1 text-sm text-muted">${
+          (state.fixtureBuilder?.mode || "season") === "individual"
+            ? "Create one match between two players already placed in the chosen division. Choose Bye on one side to give a player that week off."
+            : "Builds a round-robin so every player in the division meets every other player. Odd numbers get a bye that week. Weeks are seven days apart. Players only see each week from 12:00am GMT on that week's Sunday. Existing pairings for that season are skipped unless you replace unplayed matches."
+        }</p>
+        ${(() => {
+          const fb = state.fixtureBuilder || { mode: "season", leagueId: "" };
+          const mode = fb.mode === "individual" ? "individual" : "season";
+          const leagueId = String(fb.leagueId || "");
+          const today = new Date().toISOString().slice(0, 10);
+          const divisionPlayers = leagueId
+            ? everyone.filter((p) => userLeagueIds(p).includes(Number(leagueId)) && !isInjuredIn(p, leagueId))
+            : [];
+          const sittingOut = leagueId ? everyone.filter((p) => isInjuredIn(p, leagueId)) : [];
+          const sittingNote = sittingOut.length
+            ? `<p class="text-sm text-muted md:col-span-2">Injured list, kept in the division and left out of new fixtures: ${sittingOut.map((p) => esc(p.nickname || p.name)).join(", ")}.</p>`
+            : "";
+          const pick = (p, selectedId) => playerOption(p).replace("<option ", `<option ${String(p.id) === String(selectedId) ? "selected " : ""}`);
+          const leagueSelect = `<select name="leagueId" data-act="fixture-league" required><option value="">Division</option>${deskLeagues
+            .map((l) => `<option value="${l.id}"${String(l.id) === leagueId ? " selected" : ""}>${esc(l.title || l.name)}</option>`)
+            .join("")}</select>`;
+          const modeSelect = `<select name="mode" data-act="fixture-mode" required>
+            <option value="season"${mode === "season" ? " selected" : ""}>Season</option>
+            <option value="individual"${mode === "individual" ? " selected" : ""}>Individual fixture</option>
+          </select>`;
+          let extra = "";
+          if (mode === "season") {
+            extra = `
+              <input name="season" type="number" min="1" value="${esc(fb.season || "1")}" placeholder="Season">
+              <input name="startDate" type="date" value="${esc(fb.startDate || today)}">
+              <label class="check-row"><input type="checkbox" name="doubleRound" value="1"${fb.doubleRound ? " checked" : ""}> Home and away (double round-robin)</label>
+              <label class="check-row"><input type="checkbox" name="replaceScheduled" value="1"${fb.replaceScheduled ? " checked" : ""}> Replace unplayed fixtures this season</label>
+            `;
+          } else if (leagueId) {
+            const byeOption = (selectedId) => `<option value="bye"${String(selectedId) === "bye" ? " selected" : ""}>Bye</option>`;
+            extra = `
+              <select name="homeId" required><option value="">Home player</option>${byeOption(fb.homeId)}${divisionPlayers.map((p) => pick(p, fb.homeId)).join("")}</select>
+              <select name="awayId" required><option value="">Away player</option>${byeOption(fb.awayId)}${divisionPlayers.map((p) => pick(p, fb.awayId)).join("")}</select>
+              <input name="week" value="${esc(fb.week || "1")}" placeholder="Week">
+              <input name="date" type="date" value="${esc(fb.date || "")}">
+              <input name="season" type="hidden" value="${esc(fb.season || "1")}">
+              <label class="check-row md:col-span-2"><input type="checkbox" name="skipVisitorAccept" value="1"${fb.skipVisitorAccept ? " checked" : ""}> Skip visitor accept for this match only (the result can be submitted without ACCEPT TIME)</label>
+              <p class="text-sm text-muted md:col-span-2">Choose Bye on one side to give that player a week off.</p>
+              ${divisionPlayers.length < 1 ? `<p class="text-sm text-muted md:col-span-2">Place at least one player in this division first.</p>` : ""}
+            `;
+          } else {
+            extra = `<p class="text-sm text-muted md:col-span-2">Choose a division to pick the two players.</p>`;
+          }
+          return `<form class="mt-3 grid gap-3 md:grid-cols-2" data-form="FIXTURES">
+            ${modeSelect}
+            ${leagueSelect}
+            ${extra}
+            ${sittingNote}
+            <button class="btn-gold md:col-span-2"${mode === "individual" && (!leagueId || divisionPlayers.length < 1) ? " disabled" : ""}>${mode === "individual" ? "ADD FIXTURE" : "GENERATE FIXTURES"}</button>
+          </form>`;
+        })()}`,
+      })}
+      ${panel(fixtureNoticesDesk(d), "mt-4", "fixture-notices")}
+      ${d.isOwner ? panel(manageFixturesDesk(d, allLeagueOptions), "mt-4", "manage-fixtures") : ""}
+      ${d.canOverride ? panel(overwriteStatsDesk(d), "mt-4", "overwrite-stats") : ""}
+        `
+      )}
+      ${deskTabPanel(
+        "players",
+        `
       ${pendingSignupsPanel}
       ${collapsiblePanel({
         id: "league-requests",
@@ -3956,88 +4001,12 @@ async function pageAdmin() {
             : `<p class="mt-3 text-sm text-muted">Every registered player is already in a division.</p>`
         }`,
       })}
-      ${collapsiblePanel({
-        id: "fixtures",
-        title: "Fixtures",
-        extra: "mt-4",
-        body: `<p class="mt-1 text-sm text-muted">${
-          (state.fixtureBuilder?.mode || "season") === "individual"
-            ? "Create one match between two players already placed in the chosen division. Choose Bye on one side to give a player that week off."
-            : "Builds a round-robin so every player in the division meets every other player. Odd numbers get a bye that week. Weeks are seven days apart. Players only see each week from 12:00am GMT on that week's Sunday. Existing pairings for that season are skipped unless you replace unplayed matches."
-        }</p>
-        ${(() => {
-          const fb = state.fixtureBuilder || { mode: "season", leagueId: "" };
-          const mode = fb.mode === "individual" ? "individual" : "season";
-          const leagueId = String(fb.leagueId || "");
-          const today = new Date().toISOString().slice(0, 10);
-          const divisionPlayers = leagueId
-            ? everyone.filter((p) => userLeagueIds(p).includes(Number(leagueId)) && !isInjuredIn(p, leagueId))
-            : [];
-          const sittingOut = leagueId ? everyone.filter((p) => isInjuredIn(p, leagueId)) : [];
-          const sittingNote = sittingOut.length
-            ? `<p class="text-sm text-muted md:col-span-2">Injured list, kept in the division and left out of new fixtures: ${sittingOut.map((p) => esc(p.nickname || p.name)).join(", ")}.</p>`
-            : "";
-          const pick = (p, selectedId) => playerOption(p).replace("<option ", `<option ${String(p.id) === String(selectedId) ? "selected " : ""}`);
-          const leagueSelect = `<select name="leagueId" data-act="fixture-league" required><option value="">Division</option>${deskLeagues
-            .map((l) => `<option value="${l.id}"${String(l.id) === leagueId ? " selected" : ""}>${esc(l.title || l.name)}</option>`)
-            .join("")}</select>`;
-          const modeSelect = `<select name="mode" data-act="fixture-mode" required>
-            <option value="season"${mode === "season" ? " selected" : ""}>Season</option>
-            <option value="individual"${mode === "individual" ? " selected" : ""}>Individual fixture</option>
-          </select>`;
-          let extra = "";
-          if (mode === "season") {
-            extra = `
-              <input name="season" type="number" min="1" value="${esc(fb.season || "1")}" placeholder="Season">
-              <input name="startDate" type="date" value="${esc(fb.startDate || today)}">
-              <label class="check-row"><input type="checkbox" name="doubleRound" value="1"${fb.doubleRound ? " checked" : ""}> Home and away (double round-robin)</label>
-              <label class="check-row"><input type="checkbox" name="replaceScheduled" value="1"${fb.replaceScheduled ? " checked" : ""}> Replace unplayed fixtures this season</label>
-            `;
-          } else if (leagueId) {
-            const byeOption = (selectedId) => `<option value="bye"${String(selectedId) === "bye" ? " selected" : ""}>Bye</option>`;
-            extra = `
-              <select name="homeId" required><option value="">Home player</option>${byeOption(fb.homeId)}${divisionPlayers.map((p) => pick(p, fb.homeId)).join("")}</select>
-              <select name="awayId" required><option value="">Away player</option>${byeOption(fb.awayId)}${divisionPlayers.map((p) => pick(p, fb.awayId)).join("")}</select>
-              <input name="week" value="${esc(fb.week || "1")}" placeholder="Week">
-              <input name="date" type="date" value="${esc(fb.date || "")}">
-              <input name="season" type="hidden" value="${esc(fb.season || "1")}">
-              <label class="check-row md:col-span-2"><input type="checkbox" name="skipVisitorAccept" value="1"${fb.skipVisitorAccept ? " checked" : ""}> Skip visitor accept for this match only (the result can be submitted without ACCEPT TIME)</label>
-              <p class="text-sm text-muted md:col-span-2">Choose Bye on one side to give that player a week off.</p>
-              ${divisionPlayers.length < 1 ? `<p class="text-sm text-muted md:col-span-2">Place at least one player in this division first.</p>` : ""}
-            `;
-          } else {
-            extra = `<p class="text-sm text-muted md:col-span-2">Choose a division to pick the two players.</p>`;
-          }
-          return `<form class="mt-3 grid gap-3 md:grid-cols-2" data-form="FIXTURES">
-            ${modeSelect}
-            ${leagueSelect}
-            ${extra}
-            ${sittingNote}
-            <button class="btn-gold md:col-span-2"${mode === "individual" && (!leagueId || divisionPlayers.length < 1) ? " disabled" : ""}>${mode === "individual" ? "ADD FIXTURE" : "GENERATE FIXTURES"}</button>
-          </form>`;
-        })()}`,
-      })}
-      ${panel(fixtureNoticesDesk(d), "mt-4", "fixture-notices")}
-      ${collapsiblePanel({
-        id: "email-notifications",
-        title: "Email notifications",
-        extra: "mt-4",
-        body: `<p class="mt-1 text-sm text-muted">Players can get an email, a text, or a lock-screen alert when they’re first scheduled, when a match falls within the next week, when their opponent messages them in an arrange chat, when they need to confirm submitted stats or resubmit stats that were incorrect, and about 30 minutes before an agreed kickoff (each in their own local time). Email uses the existing mail setup. Texts need a verified phone number. Lock-screen alerts need the player to tap Enable alerts on this phone. On iPhone they add the site to the Home Screen first. Send yourself a test for each channel.</p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <form data-form="TESTEMAIL"><button class="btn-gold">SEND ME A TEST EMAIL</button></form>
-          <form data-form="TESTSMS"><button class="btn-gold">SEND ME A TEST TEXT</button></form>
-          <form data-form="TESTPUSH"><button class="btn-gold">SEND A TEST ALERT TO THIS PHONE</button></form>
-        </div>`,
-      })}
-      ${
-        d.canOverride
-          ? `${
-              d.isOwner
-                ? collapsiblePanel({
+      ${d.isOwner
+        ? collapsiblePanel({
                     id: "owner-override",
                     title: "Owner override",
                     extra: "mt-4",
-                    body: `<p class="mt-1 text-sm text-muted">Only owners can add, move, or delete players here. Head Admins can override match stats below. This updates the live league immediately — no screenshot and no GitHub PR.</p>
+                    body: `<p class="mt-1 text-sm text-muted">Only owners can add, move, or delete players here. Head Admins can override match stats on the Matches tab. This updates the live league immediately — no screenshot and no GitHub PR.</p>
         <h3 class="mt-5 text-sm font-bold tracking-widest gold">ADD PLAYER</h3>
         <form class="mt-3 grid gap-3 md:grid-cols-2" data-form="ADDPLAYER">
           <input name="name" placeholder="Name" required>
@@ -4083,12 +4052,40 @@ async function pageAdmin() {
           <button class="btn-ghost">DELETE</button>
         </form>`,
                   })
-                : ""
-            }
-      ${d.isOwner ? panel(manageFixturesDesk(d, allLeagueOptions), "mt-4", "manage-fixtures") : ""}
-        ${panel(overwriteStatsDesk(d), "mt-4", "overwrite-stats")}`
-          : ""
+        : ""
       }
+        `
+      )}
+      ${deskTabPanel(
+        "staff",
+        `
+      ${ownersPanel}
+      ${panel(`<h2 class="text-lg font-bold">Contact cards</h2>
+        <p class="mt-1 text-sm text-muted">Each staff member has one Contact card. Owners who also run a league show Owner and Admin together. Edit the contact email from the Player Hub. The cards appear on About Us.</p>
+        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6", "contact-cards")}
+      ${d.isOwner ? staffActivityPanel(activity) : ""}
+      ${ownerSection}
+      ${headAdminSection}
+        `
+      )}
+      ${deskTabPanel(
+        "league",
+        `
+      ${structurePanel}
+      ${announcementPanel}
+      ${collapsiblePanel({
+        id: "email-notifications",
+        title: "Email notifications",
+        extra: "mt-4",
+        body: `<p class="mt-1 text-sm text-muted">Players can get an email, a text, or a lock-screen alert when they’re first scheduled, when a match falls within the next week, when their opponent messages them in an arrange chat, when they need to confirm submitted stats or resubmit stats that were incorrect, and about 30 minutes before an agreed kickoff (each in their own local time). Email uses the existing mail setup. Texts need a verified phone number. Lock-screen alerts need the player to tap Enable alerts on this phone. On iPhone they add the site to the Home Screen first. Send yourself a test for each channel.</p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <form data-form="TESTEMAIL"><button class="btn-gold">SEND ME A TEST EMAIL</button></form>
+          <form data-form="TESTSMS"><button class="btn-gold">SEND ME A TEST TEXT</button></form>
+          <form data-form="TESTPUSH"><button class="btn-gold">SEND A TEST ALERT TO THIS PHONE</button></form>
+        </div>`,
+      })}
+        `
+      )}
     </div>`,
     { arena: true }
   );
@@ -5536,6 +5533,18 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("click", async (e) => {
+  const deskTabBtn = e.target.closest("[data-desk-tab-btn]");
+  if (deskTabBtn) {
+    e.preventDefault();
+    setDeskTab(deskTabBtn.getAttribute("data-desk-tab-btn"));
+    const tabs = document.querySelector(".desk-tabs");
+    if (tabs) {
+      const offset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--site-nav-offset")) || 72;
+      const top = tabs.getBoundingClientRect().top + window.scrollY - offset;
+      window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    }
+    return;
+  }
   const openPlayerCard = e.target.closest("[data-act=open-player-card]");
   if (openPlayerCard) {
     e.preventDefault();
