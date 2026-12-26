@@ -62,7 +62,7 @@ const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
 check("the DartCounter nav link follows the sign-in flag", appJs.includes('state.dartcounterSignIn') && appJs.includes('["/dartcounter", "DartCounter"]'));
 check("the dashboard connect card follows the sign-in flag", appJs.includes("CONNECT DARTCOUNTER") && appJs.includes("state.dartcounterSignIn"));
 check("a hidden DartCounter page sends players to My Matches", appJs.includes('route[0] === "dartcounter"') && appJs.includes('go("/my-matches")'));
-check("cache bust covers the hidden sign-in", html.includes("app.js?v=112") && html.includes("styles.css?v=112"));
+check("cache bust covers the hidden sign-in", html.includes("app.js?v=113") && html.includes("styles.css?v=113"));
 
 async function waitHealth(port, child) {
   const deadline = Date.now() + 15000;

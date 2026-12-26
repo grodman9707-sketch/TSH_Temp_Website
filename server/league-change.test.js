@@ -255,7 +255,7 @@ try {
   check(
     "player profile has league change controls",
     appJs.includes("function leagueChangeInner") &&
-      appJs.includes('id="player-profile"') &&
+      (appJs.includes('id="player-profile"') || appJs.includes('id: "player-profile"')) &&
       appJs.includes("JOINLEAGUE") &&
       appJs.includes("DROPLEAGUE") &&
       appJs.includes("ASK TO WITHDRAW") &&

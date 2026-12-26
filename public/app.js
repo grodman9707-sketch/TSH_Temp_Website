@@ -58,6 +58,7 @@ const state = {
   structureAddOpen: false,
   editingDivisionId: null,
   deskFolds: {},
+  hubFolds: {},
   deskTab: "matches",
   manageLeagueOpenIds: [],
   noticeLeagueOpenIds: [],
@@ -967,6 +968,46 @@ function chatTaggedMe(message, chat) {
   if (chat?.leagueId && myAdminLeagueIds().includes(Number(chat.leagueId))) return true;
   return false;
 }
+function hubChatsPanel() {
+  const chats = (state.divisionChats || []).filter((chat) => canOpenDivisionChat(chat.leagueId));
+  const main = canOpenMainChat() ? mainChatButton() : "";
+  const divisionButtons = chats
+    .map((chat) => divisionChatButton(chat.leagueId, chat.displayName || chat.leagueName || "Division"))
+    .join("");
+  if (!main && !divisionButtons) return "";
+  const division =
+    chats.length > 1
+      ? `<details class="hub-chat-more" data-hub-fold="hub-division-chats"${hubBoxOpen("hub-division-chats") ? " open" : ""}>
+          <summary>DIVISION CHATS</summary>
+          <div class="hub-chat-more-list">${divisionButtons}</div>
+        </details>`
+      : divisionButtons;
+  return panel(
+    `<div class="text-xs font-bold tracking-widest gold">CHATS</div>
+      <div class="mt-3 flex flex-wrap items-start gap-2">${main}${division}</div>`,
+    "mt-6"
+  );
+}
+function hubBoxOpen(id, fallback = false) {
+  const folds = state.hubFolds || {};
+  if (Object.prototype.hasOwnProperty.call(folds, id)) return Boolean(folds[id]);
+  return fallback;
+}
+function keepHubFold(id) {
+  state.hubFolds = { ...(state.hubFolds || {}), [id]: true };
+}
+function hubPanel({ id, title, body, extra = "mt-3", meta = "", startOpen = false }) {
+  const open = hubBoxOpen(id, startOpen);
+  return `<details class="glass rounded-xl desk-box hub-box ${extra}" id="${esc(id)}" data-hub-fold="${esc(id)}"${open ? " open" : ""}>
+    <summary class="desk-box-summary">
+      <span class="desk-box-heading">
+        <h2 class="text-lg font-bold">${title}</h2>
+        ${meta ? `<span class="desk-box-meta">${meta}</span>` : ""}
+      </span>
+    </summary>
+    <div class="desk-box-body">${body}</div>
+  </details>`;
+}
 function divisionChatMessages(chat) {
   const messages = chat?.messages || [];
   if (!messages.length) {
@@ -1441,6 +1482,9 @@ document.addEventListener(
     if (el.classList.contains("structure-add-region")) state.structureAddOpen = el.open;
     if (el.hasAttribute("data-desk-fold")) {
       state.deskFolds = { ...(state.deskFolds || {}), [el.getAttribute("data-desk-fold")]: el.open };
+    }
+    if (el.hasAttribute("data-hub-fold")) {
+      state.hubFolds = { ...(state.hubFolds || {}), [el.getAttribute("data-hub-fold")]: el.open };
     }
     if (el.hasAttribute("data-manage-league-id")) {
       const id = Number(el.getAttribute("data-manage-league-id"));
@@ -2907,8 +2951,11 @@ async function pageDashboard() {
   const mine = (staffList.profiles || []).filter((p) => p.userId === u.id);
   const mineCard = mine[0];
   const staffContactPanel = mineCard
-    ? `<div class="mt-10">${panel(`<h2 class="text-lg font-bold">Contact card</h2>
-        <p class="mt-1 text-sm text-muted">This is your card on the About Us page. Email is listed if Messenger fails. It is removed if you lose every staff role.</p>
+    ? hubPanel({
+        id: "hub-contact",
+        title: "Contact card",
+        extra: "mt-3",
+        body: `<p class="mt-1 text-sm text-muted">This is your card on the About Us page. Email is listed if Messenger fails. It is removed if you lose every staff role.</p>
         <form class="mt-4 space-y-3" data-form="STAFFPROFILE">
           <div class="text-xs font-bold tracking-widest gold">ROLE</div>
           <div class="font-semibold">${esc(mineCard.roleLabel || mineCard.statusLabel || "")}${
@@ -2917,8 +2964,28 @@ async function pageDashboard() {
           <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Contact email</label>
           <input name="contactEmail" type="email" value="${esc(mineCard.contactEmail || "")}" placeholder="Shown on About Us">
           <button class="btn-gold">SAVE CONTACT CARD</button>
-        </form>`)}</div>`
+        </form>`,
+      })
     : "";
+  const dartcounterHub = !state.dartcounterSignIn
+    ? ""
+    : hubPanel({
+        id: "hub-dartcounter",
+        title: "DartCounter",
+        extra: "mt-3",
+        meta: u.dartcounter?.status === "needs_reconnect" ? "reconnect" : u.dartcounter?.connected ? "connected" : "not linked",
+        startOpen: u.dartcounter?.status === "needs_reconnect",
+        body:
+          u.dartcounter?.status === "needs_reconnect"
+            ? `<p class="mt-1 text-sm text-muted">Your DartCounter login expired. Reconnect to keep importing match stats.</p>
+               <a href="/dartcounter" class="btn-gold mt-4 inline-block">RECONNECT DARTCOUNTER</a>`
+            : `<p class="mt-1 text-sm text-muted">${
+                u.dartcounter?.connected
+                  ? "Check agreed league matches on DartCounter. Only a game on the agreed date is recorded."
+                  : "Link DartCounter so an agreed league match can be recorded from the game you play that day."
+              }</p>
+               <a href="/dartcounter" class="btn-gold mt-4 inline-block">${u.dartcounter?.connected ? "OPEN DARTCOUNTER STATS" : "CONNECT DARTCOUNTER"}</a>`,
+      });
   return layout(
     `<div class="mx-auto max-w-4xl px-4 py-10">
       <div class="flex flex-wrap items-center gap-4">
@@ -2933,8 +3000,7 @@ async function pageDashboard() {
       ${state.notice ? `<p class="mt-4 text-sm gold">${esc(state.notice)}</p>` : ""}
       ${statsAlertBanner()}
       ${chatNoticeBanner()}
-      ${mainChatPanel()}
-      ${divisionChatPanel()}
+      ${hubChatsPanel()}
       ${fixtureNoticeAlerts(d.fixtures, next?.id)}
       ${
         u.communityJoinPending
@@ -2955,8 +3021,8 @@ async function pageDashboard() {
             )
           : ""
       }
-      <div class="mt-6 grid gap-4 md:grid-cols-4">
-        ${panel(`<div class="text-xs tracking-widest text-muted">NEXT MATCH</div><div class="mt-2 font-semibold">${next ? `${esc(next.homeName)} vs ${esc(next.awayName)}` : d.nextFixtureReleaseAt ? "Drops Sunday 12:00am GMT" : "None scheduled"}</div>${
+      ${panel(
+        `<div class="text-xs tracking-widest text-muted">NEXT MATCH</div><div class="mt-2 text-lg font-semibold">${next ? `${esc(next.homeName)} vs ${esc(next.awayName)}` : d.nextFixtureReleaseAt ? "Drops Sunday 12:00am GMT" : "None scheduled"}</div>${
           next
             ? `<div class="mt-2 flex items-center justify-between gap-2"><div class="text-xs text-muted">${esc(fixtureWhen(next))}</div>${fixtureChatIcon(next)}</div>
                ${fixtureNoticeBlock(next)}
@@ -2971,42 +3037,30 @@ async function pageDashboard() {
                  }
                </div>`
             : ""
-        }`)}
-        ${panel(`<div class="text-xs tracking-widest text-muted">RESULTS IN</div><div class="mt-2 text-3xl font-extrabold gold">${played.length}</div>`)}
-        ${panel(`<div class="text-xs tracking-widest text-muted">TO VERIFY</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => needsMyVerify(f)).length}</div>`)}
-        ${panel(`<div class="text-xs tracking-widest text-muted">AWAITING ADMIN</div><div class="mt-2 text-3xl font-extrabold gold">${d.fixtures.filter((f) => f.status === "submitted").length}</div>`)}
+        }`,
+        "mt-6"
+      )}
+      <div class="hub-stats mt-3">
+        <a href="/my-matches" class="hub-stat glass rounded-xl">${`<div class="text-xs tracking-widest text-muted">RESULTS IN</div><div class="mt-1 text-2xl font-extrabold gold">${played.length}</div>`}</a>
+        <a href="/my-matches" class="hub-stat glass rounded-xl">${`<div class="text-xs tracking-widest text-muted">TO VERIFY</div><div class="mt-1 text-2xl font-extrabold gold">${d.fixtures.filter((f) => needsMyVerify(f)).length}</div>`}</a>
+        <a href="/my-matches" class="hub-stat glass rounded-xl">${`<div class="text-xs tracking-widest text-muted">AWAITING ADMIN</div><div class="mt-1 text-2xl font-extrabold gold">${d.fixtures.filter((f) => f.status === "submitted").length}</div>`}</a>
       </div>
-      <div class="mt-6 flex flex-wrap gap-3">
+      <div class="mt-4 flex flex-wrap gap-3">
         <a href="/my-matches" class="btn-gold">My matches</a>
         <a href="/regionals/international" class="btn-ghost">View tables</a>
       </div>
-      ${
-        !state.dartcounterSignIn
-          ? ""
-          : u.dartcounter?.status === "needs_reconnect"
-          ? panel(
-              `<div class="text-xs tracking-widest gold">DARTCOUNTER</div>
-               <p class="mt-2 text-sm text-muted">Your DartCounter login expired. Reconnect to keep importing match stats.</p>
-               <a href="/dartcounter" class="btn-gold mt-4 inline-block">RECONNECT DARTCOUNTER</a>`,
-              "mt-6"
-            )
-          : panel(
-              `<div class="text-xs tracking-widest gold">DARTCOUNTER</div>
-               <p class="mt-2 text-sm text-muted">${
-                 u.dartcounter?.connected
-                   ? "Check agreed league matches on DartCounter. Only a game on the agreed date is recorded."
-                   : "Link DartCounter so an agreed league match can be recorded from the game you play that day."
-               }</p>
-               <a href="/dartcounter" class="btn-gold mt-4 inline-block">${u.dartcounter?.connected ? "OPEN DARTCOUNTER STATS" : "CONNECT DARTCOUNTER"}</a>`,
-              "mt-6"
-            )
-      }
-      ${panel(inviteShareInner(), "mt-6")}
-      ${staffContactPanel}
-
-      <div class="mt-10 grid gap-4 md:grid-cols-2">
-        ${panel(`<h2 id="player-profile" class="text-lg font-bold">Player profile</h2>
-          <p class="mt-1 text-sm text-muted">How you appear on tables and in matches.</p>
+      <div class="mt-8">
+      ${hubPanel({
+        id: "player-profile",
+        title: "Player profile",
+        extra: "mt-3",
+        body: `<p class="mt-1 text-sm text-muted">How you appear on tables and in matches.</p>
+          <div class="mt-4 flex flex-wrap items-center gap-4">${avatarImg(u, 72)}
+            <form class="space-y-2" data-form="AVATAR">
+              <input type="file" name="avatar" accept="image/*" required>
+              <button class="btn-gold">UPLOAD PHOTO</button>
+            </form>
+          </div>
           <form class="mt-4 space-y-3" data-form="PROFILE">
             <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Name</label>
             <input name="name" value="${esc(u.name || "")}" required>
@@ -3026,9 +3080,13 @@ async function pageDashboard() {
             <input name="favoriteQuote" value="${esc(u.favoriteQuote || "")}" placeholder="Optional" maxlength="180">
             <button class="btn-gold">SAVE PROFILE</button>
           </form>
-          <div class="profile-leagues mt-6 border-t border-white/10 pt-5">${leagueChangeInner(u)}</div>`)}
-        ${panel(`<h2 class="text-lg font-bold">User account</h2>
-          <p class="mt-1 text-sm text-muted">Sign-in details. Role: ${esc(roleLabel(u))}.</p>
+          <div class="profile-leagues mt-6 border-t border-white/10 pt-5">${leagueChangeInner(u)}</div>`,
+      })}
+      ${hubPanel({
+        id: "hub-account",
+        title: "User account",
+        extra: "mt-3",
+        body: `<p class="mt-1 text-sm text-muted">Sign-in details. Role: ${esc(roleLabel(u))}.</p>
           <form class="mt-4 space-y-3" data-form="ACCOUNT">
             <label class="block text-xs font-semibold uppercase tracking-widest text-muted">Username</label>
             <input name="username" value="${esc(u.username || "")}" placeholder="Optional login name" autocomplete="username">
@@ -3039,17 +3097,23 @@ async function pageDashboard() {
             <label class="block text-xs font-semibold uppercase tracking-widest text-muted">New password</label>
             ${passwordField("newPassword", "Leave blank to keep current", "new-password")}
             <button class="btn-gold">SAVE ACCOUNT</button>
-          </form>`)}
+          </form>`,
+      })}
+      ${hubPanel({
+        id: "hub-alerts",
+        title: "Match notifications",
+        extra: "mt-3",
+        body: matchAlertsPanel(u, pushReady).replace('<h2 class="text-lg font-bold">Match notifications</h2>', ""),
+      })}
+      ${dartcounterHub}
+      ${hubPanel({
+        id: "hub-invite",
+        title: "Invite a player",
+        extra: "mt-3",
+        body: inviteShareInner().replace('<h3 class="text-xl font-bold">Invite a player</h3>', ""),
+      })}
+      ${staffContactPanel}
       </div>
-      ${panel(matchAlertsPanel(u, pushReady), "mt-4")}
-      ${panel(`<h2 class="text-lg font-bold">Profile picture</h2>
-        <p class="mt-1 text-sm text-muted">Phone photos, PNG, JPG, or WEBP. We resize it automatically. Shows on your dashboard, player page, and league table.</p>
-        <div class="mt-4 flex flex-wrap items-center gap-4">${avatarImg(u, 72)}
-          <form class="space-y-2" data-form="AVATAR">
-            <input type="file" name="avatar" accept="image/*" required>
-            <button class="btn-gold">UPLOAD PHOTO</button>
-          </form>
-        </div>`, "mt-4")}
     </div>`,
     { arena: true }
   );
@@ -3644,15 +3708,16 @@ function revealDeskSection(id) {
   if (panel) setDeskTab(panel.getAttribute("data-desk-panel"));
   const folds = [];
   if (el instanceof HTMLDetailsElement) folds.push(el);
-  el.querySelectorAll(":scope > details[data-desk-fold], details.desk-box[data-desk-fold]").forEach((fold) => {
+  el.querySelectorAll(":scope > details[data-desk-fold], details.desk-box[data-desk-fold], :scope > details[data-hub-fold], details.desk-box[data-hub-fold]").forEach((fold) => {
     if (!folds.includes(fold)) folds.push(fold);
   });
   for (const fold of folds) {
-    const foldId = fold.getAttribute("data-desk-fold") || fold.id;
+    const foldId = fold.getAttribute("data-hub-fold") || fold.getAttribute("data-desk-fold") || fold.id;
     if (foldId && foldId !== key && fold.id !== key) continue;
     if (!fold.open) {
       fold.open = true;
-      if (foldId) state.deskFolds = { ...(state.deskFolds || {}), [foldId]: true };
+      if (fold.hasAttribute("data-hub-fold") && foldId) state.hubFolds = { ...(state.hubFolds || {}), [foldId]: true };
+      else if (foldId) state.deskFolds = { ...(state.deskFolds || {}), [foldId]: true };
     }
   }
   const top = el.getBoundingClientRect().top + window.scrollY - deskScrollOffset();
@@ -4390,7 +4455,7 @@ async function pageAdmin() {
       ${ownersPanel}
       ${panel(`<h2 class="text-lg font-bold">Contact cards</h2>
         <p class="mt-1 text-sm text-muted">Each staff member has one Contact card. Owners who also run a league show Owner and Admin together. Edit the contact email from the Player Hub. The cards appear on About Us.</p>
-        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6", "contact-cards")}
+        <a href="/dashboard#hub-contact" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6", "contact-cards")}
       ${d.isOwner ? staffActivityPanel(activity) : ""}
       ${ownerSection}
       ${headAdminSection}
@@ -6255,6 +6320,7 @@ document.addEventListener("click", async (e) => {
       }
     }
     state.inviteCopied = true;
+    keepHubFold("hub-invite");
     render();
     return;
   }
@@ -6653,6 +6719,7 @@ document.addEventListener("submit", async (e) => {
     } else if (kind === "PROFILE") {
       const d = await api("/api/account/profile", { method: "POST", body: JSON.stringify(fd) });
       state.user = d.user;
+      keepHubFold("player-profile");
       state.notice = "Profile saved.";
       render();
     } else if (kind === "CONNECTDC") {
@@ -6704,6 +6771,7 @@ document.addEventListener("submit", async (e) => {
     } else if (kind === "JOINLEAGUE") {
       const d = await api("/api/account/league-request", { method: "POST", body: JSON.stringify({ kind: "join", regionalId: fd.regionalId, note: fd.note }) });
       state.user = d.user;
+      keepHubFold("player-profile");
       state.notice = "Request sent to every admin and owner. They will place you in the second league.";
       render();
     } else if (kind === "DROPLEAGUE") {
@@ -6735,10 +6803,12 @@ document.addEventListener("submit", async (e) => {
         : all
           ? "Withdraw request sent to every admin and owner for all of your leagues."
           : "Withdraw request sent to every admin and owner.";
+      keepHubFold("player-profile");
       render();
     } else if (kind === "CANCELLEAGUE") {
       const d = await api("/api/account/league-request/cancel", { method: "POST", body: JSON.stringify({ id: fd.id }) });
       state.user = d.user;
+      keepHubFold("player-profile");
       state.notice = "Request cancelled.";
       render();
     } else if (kind === "LEAGUERESOLVE") {
@@ -6776,11 +6846,13 @@ document.addEventListener("submit", async (e) => {
         body: JSON.stringify(fd),
       });
       state.user = d.user;
+      keepHubFold("hub-contact");
       state.notice = "Contact card saved. It is now on the About Us page.";
       render();
     } else if (kind === "ACCOUNT") {
       const d = await api("/api/account", { method: "POST", body: JSON.stringify(fd) });
       state.user = d.user;
+      keepHubFold("hub-account");
       state.notice = "Account saved.";
       render();
     } else if (kind === "NOTIFY") {
@@ -6796,10 +6868,12 @@ document.addEventListener("submit", async (e) => {
       state.notice = parts.length ? `Saved. You'll get ${parts.join(", ")}.` : "Match alerts are off.";
       if (smsOn && !d.user?.phoneVerifiedAt) state.notice += " Texts start after you verify your number.";
       if (pushOn && !(Number(d.user?.pushDeviceCount) > 0)) state.notice += " Tap Enable alerts on this phone to register this browser.";
+      keepHubFold("hub-alerts");
       render();
     } else if (kind === "PHONE") {
       const d = await api("/api/account/phone", { method: "POST", body: JSON.stringify({ phone: fd.phone }) });
       state.user = d.user;
+      keepHubFold("hub-alerts");
       state.notice = d.dev
         ? "Number saved. Texting is not turned on yet, so no text was sent."
         : "We texted you a 6-digit code. It expires in 10 minutes.";
@@ -6807,11 +6881,13 @@ document.addEventListener("submit", async (e) => {
     } else if (kind === "PHONEVERIFY") {
       const d = await api("/api/account/phone/verify", { method: "POST", body: JSON.stringify({ code: fd.code }) });
       state.user = d.user;
+      keepHubFold("hub-alerts");
       state.notice = "Phone number verified. You can turn on texts below.";
       render();
     } else if (kind === "PHONEREMOVE") {
       const d = await api("/api/account/phone/remove", { method: "POST", body: "{}" });
       state.user = d.user;
+      keepHubFold("hub-alerts");
       state.notice = "Phone number removed. Texts are off.";
       render();
     } else if (kind === "AVATAR") {
@@ -6820,6 +6896,7 @@ document.addEventListener("submit", async (e) => {
       const image = await fileToAvatarDataUrl(file);
       const d = await api("/api/account/avatar", { method: "POST", body: JSON.stringify({ image }) });
       state.user = d.user;
+      keepHubFold("player-profile");
       state.notice = "Profile picture updated.";
       render();
     } else if (kind === "SAVE" || kind === "RESULT") {
