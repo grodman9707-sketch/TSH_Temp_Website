@@ -1,6 +1,6 @@
 // Owner desk order and collapsible boxes.
 // Run: `node server/owner-desk-layout.test.js`
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -137,8 +137,23 @@ const port = 18000 + Math.floor(Math.random() * 2000);
 const server = startServer(dir, port);
 const chromeDir = fs.mkdtempSync(path.join(os.tmpdir(), "tsh-desk-chrome-"));
 const debugPort = 19000 + Math.floor(Math.random() * 2000);
+function browserBin() {
+  const named = ["google-chrome", "chrome", "msedge", "chromium"];
+  for (const name of named) {
+    const found = spawnSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8" });
+    if (found.status === 0) return name;
+  }
+  const extras = [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ];
+  return extras.find((file) => fs.existsSync(file)) || "google-chrome";
+}
 const chrome = spawn(
-  "google-chrome",
+  browserBin(),
   [
     "--headless=new",
     "--no-sandbox",
@@ -219,7 +234,7 @@ try {
   check("post announcement is not left at the bottom", at("post-announcement") < at("pending-signups"));
   check("regions box follows staff activity", at("staff-activity") < at("regions"));
   check("division admins follow regions", at("regions") < at("division-admins"));
-  check("pending sign-ups stay after match approval", at("Approve match stats") < at("pending-signups"));
+  check("pending sign-ups stay after match approval", at("approve-stats") < at("pending-signups"));
   check("owners box starts collapsed", layout.boxes.owners === false);
   check("staff activity starts collapsed", layout.boxes["staff-activity"] === false);
   check("regions box starts collapsed", layout.boxes.regions === false);
@@ -228,8 +243,12 @@ try {
   check("post announcement starts collapsed", layout.boxes["post-announcement"] === false);
   check("recent log is inside staff activity and starts collapsed", layout.recentInside && layout.recentOpen === false);
   check("contact cards stay open", layout.contactWrapped === false);
-  check("head admins stay open", layout.headWrapped === false);
+  check("head admins start collapsed", layout.headWrapped === true && layout.boxes["head-admins"] === false);
   check("manage fixtures sits above overwrite match stats", layout.manageBeforeOverwrite === true);
+  check("approve match stats starts collapsed when nothing is waiting", layout.boxes["approve-stats"] === false);
+  check("place a player starts collapsed", layout.boxes["place-player"] === false);
+  check("fixtures start collapsed", layout.boxes.fixtures === false);
+  check("owner override starts collapsed", layout.boxes["owner-override"] === false);
 
   const toggled = await evalValue(
     cdp,
