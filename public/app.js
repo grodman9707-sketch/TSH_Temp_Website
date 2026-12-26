@@ -869,6 +869,20 @@ function canOpenDivisionChat(leagueId) {
   if (userLeagueIds(state.user).includes(Number(leagueId))) return true;
   return myAdminLeagueIds().includes(Number(leagueId));
 }
+function divisionChatHref(leagueId) {
+  return `/division-chats/${Number(leagueId)}`;
+}
+function divisionPageHref(leagueId) {
+  for (const regional of state.navTree || []) {
+    const league = (regional.leagues || []).find((item) => Number(item.id) === Number(leagueId));
+    if (league) return league.href || `/regionals/${regional.slug}/leagues/${leagueId}`;
+  }
+  return "/regionals";
+}
+function currentDivisionChatId() {
+  const route = matchRoute(`${state.path || location.pathname}${location.search}`);
+  return route[0] === "divisionchat" ? Number(route[1]) : 0;
+}
 function divisionChatUnreadFor(leagueId) {
   return (state.divisionChatUnread || []).find((item) => Number(item.leagueId) === Number(leagueId));
 }
@@ -876,7 +890,7 @@ function divisionChatButton(leagueId, label = "DIVISION CHAT") {
   if (!canOpenDivisionChat(leagueId)) return "";
   const unread = divisionChatUnreadFor(leagueId);
   const count = Number(unread?.count || 0);
-  return `<button type="button" class="${count ? "btn-gold" : "btn-ghost"}" data-act="open-division-chat" data-id="${Number(leagueId)}">${esc(label)}${count ? ` · ${count > 9 ? "9+" : count}` : ""}</button>`;
+  return `<a href="${divisionChatHref(leagueId)}" class="${count ? "btn-gold" : "btn-ghost"}" data-division-chat-link="${Number(leagueId)}">${esc(label)}${count ? ` · ${count > 9 ? "9+" : count}` : ""}</a>`;
 }
 function divisionChatPanel() {
   const chats = state.divisionChats || [];
@@ -890,78 +904,69 @@ function divisionChatPanel() {
     "mt-6"
   );
 }
-function divisionChatBox(chat) {
-  if (!chat) return "";
-  const draft = state.divisionChatDrafts?.[chat.leagueId] || "";
-  const log = chat.messages?.length
-    ? `<div class="match-chat-log" aria-live="polite">${chat.messages
-        .map(
-          (m) => `<div class="match-chat-msg ${m.mine ? "mine" : "theirs"}${m.unread ? " unread" : ""}">
-            <div class="match-chat-meta">${esc(m.name)}${m.unread ? ` <span class="match-chat-new">New</span>` : ""} · ${esc(fmtInstant(m.createdAt) || "")}</div>
-            <div class="match-chat-body">${esc(m.body)}</div>
-          </div>`
-        )
-        .join("")}</div>`
-    : `<p class="match-chat-empty">${chat.canPost ? "No messages yet. Say hello to the division." : "No messages yet."}</p>`;
-  const form = chat.canPost
-    ? `<form class="mt-2 space-y-2" data-form="DIVISIONCHAT" data-id="${chat.leagueId}">
-        <textarea name="body" maxlength="500" rows="2" required placeholder="Message the division">${esc(draft)}</textarea>
-        <button class="btn-gold">SEND</button>
-      </form>`
-    : "";
-  return `<div class="match-chat" data-division-chat="${chat.leagueId}">
-      <div class="text-xs font-bold tracking-widest gold">DIVISION CHAT</div>
-      <p class="mt-1 text-xs text-muted">Players placed in this division, that division's admin, head admins, and owners can read and post.</p>
-      ${log}
-      ${form}
-    </div>`;
+function divisionChatMessages(chat) {
+  const messages = chat?.messages || [];
+  if (!messages.length) {
+    return `<p class="match-chat-empty">${chat?.canPost ? "No messages yet. Say hello to the division." : "No messages yet."}</p>`;
+  }
+  return messages
+    .map(
+      (m) => `<div class="division-chat-msg ${m.mine ? "mine" : "theirs"}${m.unread ? " unread" : ""}">
+        <div class="match-chat-meta">${esc(m.name)}${m.unread ? ` <span class="match-chat-new">New</span>` : ""} · ${esc(fmtInstant(m.createdAt) || "")}</div>
+        <div class="match-chat-body">${esc(m.body)}</div>
+      </div>`
+    )
+    .join("");
 }
-function divisionChatPopup() {
-  if (!state.divisionChatOpen) return "";
-  const chat = state.divisionChatPopup;
-  const title = chat ? chat.displayName || chat.leagueName : "Division chat";
-  const body = state.divisionChatError
-    ? `<p class="mt-3 text-sm text-red-400">${esc(state.divisionChatError)}</p>`
-    : chat
-      ? divisionChatBox(chat)
-      : `<p class="mt-3 text-sm text-muted">Opening chat…</p>`;
-  return `<div class="chat-modal">
-      <button type="button" class="chat-modal-backdrop" data-act="close-division-chat" aria-label="Close chat"></button>
-      <div class="chat-modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-        <div class="chat-modal-head">
-          <div class="min-w-0">
-            <div class="text-xs font-bold tracking-widest gold">DIVISION CHAT</div>
-            <div class="mt-1 font-semibold">${esc(title)}</div>
-          </div>
-          <button type="button" class="btn-ghost" data-act="close-division-chat" aria-label="Close chat">✕</button>
-        </div>
-        ${state.divisionChatNotice ? `<p class="mt-3 text-sm gold">${esc(state.divisionChatNotice)}</p>` : ""}
-        ${body}
-      </div>
-    </div>`;
-}
-async function openDivisionChat(id) {
+async function pageDivisionChat(id) {
   const leagueId = Number(id);
-  if (!leagueId) return;
-  state.chatOpen = null;
-  state.chatPopup = null;
-  state.chatPopupError = "";
-  state.chatNotice = "";
-  state.divisionChatOpen = leagueId;
-  state.divisionChatPopup = null;
-  state.divisionChatError = "";
-  state.divisionChatNotice = "";
-  render();
+  let chat = null;
+  let error = "";
   try {
     const data = await api(`/api/division-chats/${leagueId}`);
-    if (Number(state.divisionChatOpen) !== leagueId) return;
-    state.divisionChatPopup = data.chat;
+    chat = data.chat;
+    state.divisionChat = chat;
+    state.divisionChatError = "";
     state.divisionChatUnread = (state.divisionChatUnread || []).filter((item) => Number(item.leagueId) !== leagueId);
   } catch (err) {
-    if (Number(state.divisionChatOpen) !== leagueId) return;
-    state.divisionChatError = err.message || "Could not open that chat";
+    error = err.message || "Could not open that chat";
+    state.divisionChat = null;
+    state.divisionChatError = error;
   }
-  render();
+  const title = chat ? chat.displayName || chat.leagueName : "Division chat";
+  const backHref = isStaff() ? "/admin" : "/dashboard";
+  const draft = state.divisionChatDrafts?.[leagueId] || "";
+  const composer = chat?.canPost
+    ? `<form class="division-chat-composer" data-form="DIVISIONCHAT" data-id="${leagueId}">
+        <textarea name="body" maxlength="500" rows="1" required placeholder="Message the division">${esc(draft)}</textarea>
+        <button class="btn-gold" type="submit">SEND</button>
+      </form>`
+    : "";
+  return layout(
+    `<div class="division-chat-page" data-division-chat-page="${leagueId}">
+      <header class="division-chat-top">
+        <a href="${backHref}" class="btn-ghost division-chat-back">BACK</a>
+        <div class="min-w-0">
+          <div class="text-xs font-bold tracking-widest gold">DIVISION CHAT</div>
+          <h1 class="division-chat-title">${esc(title)}</h1>
+          <p class="division-chat-who">Players placed in this division, that division's admin, head admins, and owners can read and post.</p>
+        </div>
+        <a href="${esc(divisionPageHref(leagueId))}" class="btn-ghost">DIVISION</a>
+      </header>
+      ${state.divisionChatNotice ? `<p class="division-chat-notice gold">${esc(state.divisionChatNotice)}</p>` : ""}
+      <div class="division-chat-log" aria-live="polite">
+        ${
+          error
+            ? `<p class="division-chat-status text-red-400">${esc(error)}</p>`
+            : chat
+              ? divisionChatMessages(chat)
+              : `<p class="division-chat-status text-muted">Opening chat…</p>`
+        }
+      </div>
+      ${composer}
+    </div>`,
+    { chatPage: true }
+  );
 }
 function weeklyReleaseNote(payload, { empty = false, emptyFallback = "No fixtures yet." } = {}) {
   if (!payload?.nextFixtureReleaseAt) {
@@ -1054,12 +1059,19 @@ async function api(path, options = {}) {
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
 }
+let lastPaintedRoute = "";
+let honorHashScroll = true;
+function currentRouteKey() {
+  return `${location.pathname}${location.search}`;
+}
 function go(path, notice = "") {
   history.pushState({}, "", path);
   state.path = String(path).split("#")[0] || "/";
   state.menu = false;
   state.error = "";
   state.notice = notice || "";
+  state.divisionChatNotice = "";
+  honorHashScroll = true;
   render();
 }
 async function loadNavTree(force = false) {
@@ -1123,6 +1135,7 @@ async function queueAdminScan() {
 }
 window.addEventListener("popstate", () => {
   state.path = location.pathname;
+  honorHashScroll = true;
   render();
 });
 window.addEventListener("resize", () => {
@@ -1256,7 +1269,7 @@ function headerChatLink() {
       ${count ? `<span class="chat-icon-badge">${count > 9 ? "9+" : count}</span>` : ""}
     </a>`;
 }
-function layout(inner, { arena = false, home = false } = {}) {
+function layout(inner, { arena = false, home = false, chatPage = false } = {}) {
   const links = [
     ["/", "Home"],
     ["/regionals", "Leagues"],
@@ -1281,7 +1294,7 @@ function layout(inner, { arena = false, home = false } = {}) {
     if (isStaff()) sideLinks.push(["/admin", "Admin"]);
   }
   return `
-    <div class="arena-bg ${home ? "arena-home" : ""} min-h-screen">
+    <div class="arena-bg ${home ? "arena-home" : ""} ${chatPage ? "chat-shell" : "min-h-screen"}">
       ${state.menu ? `<div class="nav-overlay" data-act="close-menu"></div>` : ""}
       <aside class="sidebar ${state.menu ? "open" : ""}" ${state.menu ? "" : `inert aria-hidden="true"`}>
         <div class="flex items-center justify-between px-4 py-4">
@@ -1342,9 +1355,8 @@ function layout(inner, { arena = false, home = false } = {}) {
       </nav>
       ${officialNoticeBanner()}
       <div class="site-main">${inner}</div>
-      ${siteFooter()}
+      ${chatPage ? "" : siteFooter()}
       ${chatPopup()}
-      ${divisionChatPopup()}
       ${playerCardPopup()}
     </div>`;
 }
@@ -5006,6 +5018,8 @@ function matchRoute(path) {
   m = q.match(/^\/tournaments\/(\d+)$/);
   if (m) return ["tournament", m[1]];
   if (q === "/admin") return ["admin"];
+  m = q.match(/^\/division-chats\/(\d+)$/);
+  if (m) return ["divisionchat", m[1]];
   m = q.match(/^\/player\/(\d+)$/);
   if (m) return ["player", m[1]];
   return ["home"];
@@ -5320,20 +5334,21 @@ async function refreshChatNotices(gen) {
         /* keep the open chat as it is */
       }
     }
-    if (state.divisionChatOpen) {
+    const openDivisionId = currentDivisionChatId();
+    if (openDivisionId) {
       try {
-        const chatData = await api(`/api/division-chats/${state.divisionChatOpen}`);
+        const chatData = await api(`/api/division-chats/${openDivisionId}`);
         if (gen !== chatPollGen) return;
         const prev = JSON.stringify({
-          messages: state.divisionChatPopup?.messages || [],
-          canPost: Boolean(state.divisionChatPopup?.canPost),
+          messages: state.divisionChat?.messages || [],
+          canPost: Boolean(state.divisionChat?.canPost),
         });
         const incoming = JSON.stringify({
           messages: chatData.chat?.messages || [],
           canPost: Boolean(chatData.chat?.canPost),
         });
         if (prev !== incoming) {
-          state.divisionChatPopup = chatData.chat;
+          state.divisionChat = chatData.chat;
           state.divisionChatError = "";
           popupChanged = true;
         }
@@ -5365,8 +5380,8 @@ async function refreshChatNotices(gen) {
           displayName: chat.displayName,
           count: chat.unread,
         }));
-      if (state.divisionChatOpen) {
-        nextDivisionUnread = nextDivisionUnread.filter((item) => Number(item.leagueId) !== Number(state.divisionChatOpen));
+      if (openDivisionId) {
+        nextDivisionUnread = nextDivisionUnread.filter((item) => Number(item.leagueId) !== Number(openDivisionId));
       }
     } catch {
       nextDivisionUnread = state.divisionChatUnread || [];
@@ -5403,7 +5418,7 @@ async function render() {
       go("/sign-up");
       return;
     }
-    if (["dashboard", "matches", "admin", "dartcounter"].includes(route[0]) && !state.user) {
+    if (["dashboard", "matches", "admin", "dartcounter", "divisionchat"].includes(route[0]) && !state.user) {
       go("/sign-in");
       return;
     }
@@ -5442,7 +5457,11 @@ async function render() {
       tournaments: pageTournaments,
       tournament: () => pageTournament(route[1]),
       admin: pageAdmin,
+      divisionchat: () => pageDivisionChat(route[1]),
     };
+    const routeKey = currentRouteKey();
+    const inplace = Boolean(lastPaintedRoute) && lastPaintedRoute === routeKey && !honorHashScroll;
+    const keepScroll = window.scrollY;
     app.innerHTML = await map[route[0]]();
     const fixtureId = new URLSearchParams(location.search).get("fixture");
     if (fixtureId) {
@@ -5450,20 +5469,30 @@ async function render() {
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
     }
     const hash = location.hash.slice(1) || (location.pathname === "/contact" ? "contact" : "");
-    if (hash) {
+    if (hash && honorHashScroll) {
       if (!revealDeskSection(hash)) {
         const el = document.getElementById(hash);
         if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
+    } else if (inplace) {
+      window.scrollTo(0, keepScroll);
+    } else if (!hash) {
+      window.scrollTo(0, 0);
     }
+    lastPaintedRoute = routeKey;
+    honorHashScroll = false;
     if (route[0] === "admin") {
       syncDeskJumpOffset();
       requestAnimationFrame(() => syncDeskJumpOffset());
       queueAdminScan();
     }
-    document.querySelectorAll(".match-chat-log").forEach((el) => {
+    document.querySelectorAll(".match-chat-log, .division-chat-log").forEach((el) => {
       el.scrollTop = el.scrollHeight;
     });
+    const divisionComposer = document.querySelector('.division-chat-composer textarea[name="body"]');
+    if (divisionComposer && state.divisionChatNotice) {
+      divisionComposer.focus({ preventScroll: true });
+    }
     document.querySelectorAll('form[data-form="POSTTOURNAMENT"]').forEach(syncTournamentForm);
     document.querySelectorAll('form[data-form="TOURNAMENTTEAMS"]').forEach(syncTeamForm);
     mountTournamentWheel();
@@ -5482,6 +5511,11 @@ async function render() {
 }
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && e.target?.matches?.('.division-chat-composer textarea[name="body"]')) {
+    e.preventDefault();
+    e.target.form?.requestSubmit();
+    return;
+  }
   if (e.key === "Escape" && state.menu) {
     state.menu = false;
     render();
@@ -5490,14 +5524,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.playerCard) {
     state.playerCard = null;
-    render();
-    return;
-  }
-  if (state.divisionChatOpen) {
-    state.divisionChatOpen = null;
-    state.divisionChatPopup = null;
-    state.divisionChatError = "";
-    state.divisionChatNotice = "";
     render();
     return;
   }
@@ -5608,10 +5634,6 @@ document.addEventListener("click", async (e) => {
   const openChat = e.target.closest("[data-act=open-chat]");
   if (openChat) {
     e.preventDefault();
-    state.divisionChatOpen = null;
-    state.divisionChatPopup = null;
-    state.divisionChatError = "";
-    state.divisionChatNotice = "";
     openFixtureChat(openChat.dataset.id);
     return;
   }
@@ -5621,21 +5643,6 @@ document.addEventListener("click", async (e) => {
     state.chatPopup = null;
     state.chatPopupError = "";
     state.chatNotice = "";
-    render();
-    return;
-  }
-  const openDivisionChatBtn = e.target.closest("[data-act=open-division-chat]");
-  if (openDivisionChatBtn) {
-    e.preventDefault();
-    openDivisionChat(openDivisionChatBtn.dataset.id);
-    return;
-  }
-  if (e.target.closest("[data-act=close-division-chat]")) {
-    e.preventDefault();
-    state.divisionChatOpen = null;
-    state.divisionChatPopup = null;
-    state.divisionChatError = "";
-    state.divisionChatNotice = "";
     render();
     return;
   }
@@ -5820,6 +5827,7 @@ document.addEventListener("click", async (e) => {
         if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
       }
       history.replaceState({}, "", next.pathname + next.search + next.hash);
+      honorHashScroll = false;
       return;
     }
     e.preventDefault();
@@ -6014,6 +6022,7 @@ document.addEventListener("submit", async (e) => {
       state.menu = false;
       state.error = "";
       state.notice = "Password updated. You’re signed in.";
+      honorHashScroll = true;
       render();
     } else if (kind === "SIGNUP") {
       Object.assign(state.signup, fd);
@@ -6099,8 +6108,7 @@ document.addEventListener("submit", async (e) => {
       if (!text) throw new Error("Write a message first");
       const data = await api(`/api/division-chats/${form.dataset.id}`, { method: "POST", body: JSON.stringify({ body: text }) });
       if (state.divisionChatDrafts) delete state.divisionChatDrafts[form.dataset.id];
-      state.divisionChatOpen = Number(form.dataset.id);
-      state.divisionChatPopup = data.chat;
+      state.divisionChat = data.chat;
       state.divisionChatError = "";
       state.divisionChatNotice = "Message sent.";
       state.divisionChatUnread = (state.divisionChatUnread || []).filter((item) => Number(item.leagueId) !== Number(form.dataset.id));

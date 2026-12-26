@@ -87,12 +87,19 @@ try {
   await waitHealth(port, child);
   const appJs = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
   check(
-    "signed-in members can open division chat from the division page and Player Hub",
-    appJs.includes('data-act="open-division-chat"') &&
+    "signed-in members open a division chat page from the division page, Player Hub, and Admin desk",
+    appJs.includes('data-division-chat-link="') &&
+      appJs.includes("/division-chats/") &&
       appJs.includes("DIVISION CHAT") &&
       appJs.includes('data-form="DIVISIONCHAT"') &&
-      appJs.includes("function divisionChatPanel")
+      appJs.includes("function divisionChatPanel") &&
+      appJs.includes("function pageDivisionChat") &&
+      appJs.includes("division-chat-page") &&
+      !appJs.includes("function divisionChatPopup")
   );
+  const chatPage = await fetch(`http://127.0.0.1:${port}/division-chats/1`);
+  const chatHtml = await chatPage.text();
+  check("division chat URLs serve the app shell", chatPage.ok && chatHtml.includes("/app.js"));
   check("the league-wide Main chat is not in this change", !appJs.includes("MAIN CHAT") && !appJs.includes("/api/main-chat"));
 
   const owner = await api(port, "/api/auth/login", {
