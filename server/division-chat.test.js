@@ -91,10 +91,11 @@ try {
     appJs.includes('data-division-chat-link="') &&
       appJs.includes("/division-chats/") &&
       appJs.includes("DIVISION CHAT") &&
-      appJs.includes('data-form="DIVISIONCHAT"') &&
+      appJs.includes('form: "DIVISIONCHAT"') &&
       appJs.includes("function divisionChatPanel") &&
       appJs.includes("function pageDivisionChat") &&
       appJs.includes("division-chat-page") &&
+      appJs.includes("data-mention-input") &&
       !appJs.includes("function divisionChatPopup")
   );
   const chatPage = await fetch(`http://127.0.0.1:${port}/division-chats/1`);

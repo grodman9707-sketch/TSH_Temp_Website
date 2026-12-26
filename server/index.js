@@ -32,7 +32,16 @@ import { leagueHighlights } from "./leagueHighlights.js";
 import { fixturePublishMeta, fixtureReleaseAt, isFixtureReleased, releasedFixtures } from "./fixtureRelease.js";
 import { awardByeWin, awardDueByeWins, clearByeAward } from "./byeAward.js";
 import { appendStaffLog, staffLogPayload } from "./staffLog.js";
-import { runDueNotifications, sendEmail, deliverNotification, alertsConfigStatus, matchChatDeliveries, statsActionDeliveries, statsAlertsFor } from "./notifications.js";
+import { runDueNotifications, sendEmail, deliverNotification, alertsConfigStatus, matchChatDeliveries, leagueChatDeliveries, statsActionDeliveries, statsAlertsFor } from "./notifications.js";
+import {
+  chatDisplayName,
+  chatNotifyPref,
+  chatNotifyTargets,
+  divisionChatNotifyKey,
+  mainChatNotifyKey,
+  parseChatMentions,
+  setChatNotifyPref,
+} from "./chatMentions.js";
 import { sendSms } from "./sms.js";
 import { normalizeE164, issuePhoneVerification, verifyPhoneCode, clearPhone, blankAlertPrefs } from "./phone.js";
 import { parsePushSubscription, upsertPushSubscription, removePushSubscription, pushClientConfig, sendWebPush } from "./webpush.js";
@@ -386,6 +395,7 @@ function publicUser(u, db) {
       sms: u.notifyPrefs?.sms === true,
       push: u.notifyPrefs?.push === true,
     },
+    chatNotifyPrefs: u.chatNotifyPrefs && typeof u.chatNotifyPrefs === "object" ? { ...u.chatNotifyPrefs } : {},
     timezone: u.timezone || "",
     hasPendingApplication: db ? userHasPendingApplication(db, u.id) : false,
     signedUpForLeague: db ? userSignedUpForLeague(db, u) : false,
@@ -2086,6 +2096,10 @@ function migrate(db) {
         changed = true;
       }
     }
+    if (!u.chatNotifyPrefs || typeof u.chatNotifyPrefs !== "object") {
+      u.chatNotifyPrefs = {};
+      changed = true;
+    }
     if (typeof u.phone !== "string") {
       u.phone = "";
       changed = true;
@@ -2706,6 +2720,62 @@ function divisionChatScope(user) {
     adminLeagueIds: adminLeagueIds(user),
   };
 }
+function publicChatMentions(mentions) {
+  return {
+    everyone: Boolean(mentions?.everyone),
+    admin: Boolean(mentions?.admin),
+    userIds: Array.isArray(mentions?.userIds) ? mentions.userIds.map(Number).filter(Boolean) : [],
+  };
+}
+function mentionablePeople(users) {
+  return (users || [])
+    .map((person) => ({ id: Number(person.id), name: chatDisplayName(person) }))
+    .filter((person) => person.id && person.name)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+}
+function divisionChatMembers(db, leagueId) {
+  return (db.users || []).filter((person) => canAccessDivisionChat(person, leagueId, divisionChatScope(person)));
+}
+function mainChatMembers(db) {
+  return (db.users || []).filter((person) => canAccessMainChat(person, mainChatScope(person, db)));
+}
+function divisionChatAdminIds(db, leagueId) {
+  return (db.users || [])
+    .filter((person) => isOwner(person) || isHeadAdmin(person) || adminLeagueIds(person).includes(Number(leagueId)))
+    .map((person) => Number(person.id));
+}
+function mainChatAdminIds(db) {
+  return (db.users || []).filter((person) => isOwner(person) || isHeadAdmin(person)).map((person) => Number(person.id));
+}
+function divisionChatMentionables(db, leagueId) {
+  return {
+    everyone: true,
+    admin: true,
+    people: mentionablePeople(divisionChatMembers(db, leagueId)),
+  };
+}
+function mainChatMentionables(db) {
+  return {
+    everyone: true,
+    admin: true,
+    people: mentionablePeople(mainChatMembers(db)),
+  };
+}
+function queueLeagueChatNotifications(db, { members, sender, mentions, adminIds, chatKey, chatName, url, type, preview }) {
+  const targets = chatNotifyTargets({ members, senderId: sender.id, mentions, adminIds, chatKey });
+  const deliveries = [];
+  for (const target of targets) {
+    const queued = leagueChatDeliveries(target.user, sender, {
+      chatName,
+      preview,
+      tagged: target.tagged,
+      url,
+      type: target.tagged ? `${type}_tag` : type,
+    });
+    deliveries.push(...queued);
+  }
+  return deliveries;
+}
 function publicDivisionChat(db, user, league, { markRead = false } = {}) {
   const unread = unreadForDivision(db, league.id, user.id);
   const unreadIds = new Set(unread.map((message) => Number(message.id)));
@@ -2717,6 +2787,7 @@ function publicDivisionChat(db, user, league, { markRead = false } = {}) {
     createdAt: message.createdAt,
     mine: Number(message.userId) === Number(user.id),
     unread: unreadIds.has(Number(message.id)),
+    mentions: publicChatMentions(message.mentions),
   }));
   if (markRead) markDivisionChatRead(db, league.id, user.id);
   const scope = divisionChatScope(user);
@@ -2727,6 +2798,9 @@ function publicDivisionChat(db, user, league, { markRead = false } = {}) {
     canPost: canPostDivisionChat(user, league.id, scope),
     unread: unread.length,
     messages,
+    mentionables: divisionChatMentionables(db, league.id),
+    notifyPref: chatNotifyPref(user, divisionChatNotifyKey(league.id)),
+    adminTagHint: "That division's admin, head admins, and owners.",
   };
 }
 function divisionChatListFor(db, user) {
@@ -2791,6 +2865,7 @@ function publicMainChat(db, user, { markRead = false } = {}) {
     createdAt: message.createdAt,
     mine: Number(message.userId) === Number(user.id),
     unread: unreadIds.has(Number(message.id)),
+    mentions: publicChatMentions(message.mentions),
   }));
   if (markRead) markMainChatRead(db, user.id);
   const scope = mainChatScope(user, db);
@@ -2798,6 +2873,9 @@ function publicMainChat(db, user, { markRead = false } = {}) {
     canPost: canPostMainChat(user, scope),
     unread: unread.length,
     messages,
+    mentionables: mainChatMentionables(db),
+    notifyPref: chatNotifyPref(user, mainChatNotifyKey()),
+    adminTagHint: "Owners and head admins.",
   };
 }
 function mainChatSummary(db, user) {
@@ -3386,6 +3464,7 @@ async function handleApi(req, res, url) {
       avatarFile: null,
       avatarUpdatedAt: null,
       notifyPrefs: blankAlertPrefs(true),
+      chatNotifyPrefs: {},
       phone: "",
       phoneVerifiedAt: null,
       pushSubscriptions: [],
@@ -4247,6 +4326,17 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, chats: divisionChatListFor(db, user) });
   }
 
+  const divisionChatSettingsMatch = p.match(/^\/api\/division-chats\/(\d+)\/settings$/);
+  if (divisionChatSettingsMatch && method === "POST") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const found = divisionChatResponse(db, user, divisionChatSettingsMatch[1]);
+    if (found.error) return json(res, found.status, { ok: false, error: found.error });
+    const stored = db.users.find((item) => Number(item.id) === Number(user.id));
+    const notifyPref = setChatNotifyPref(stored, divisionChatNotifyKey(found.league.id), body.notify ?? body.notifyPref);
+    writeDb(db);
+    return json(res, 200, { ok: true, notifyPref, chat: publicDivisionChat(db, stored, found.league) });
+  }
+
   const divisionChatMatch = p.match(/^\/api\/division-chats\/(\d+)$/);
   if (divisionChatMatch && (method === "GET" || method === "POST")) {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
@@ -4273,16 +4363,44 @@ async function handleApi(req, res, url) {
       return json(res, 400, { ok: false, error: "This chat is full" });
     }
     const now = new Date();
+    const members = divisionChatMembers(db, league.id);
+    const mentionables = mentionablePeople(members);
+    const mentions = parseChatMentions(cleaned.text, mentionables);
     db.divisionChats.push({
       id: nextId(db.divisionChats),
       leagueId: league.id,
       userId: user.id,
       body: cleaned.text,
+      mentions,
       createdAt: now.toISOString(),
     });
     markDivisionChatRead(db, league.id, user.id, now);
+    const preview = cleaned.text.length > 160 ? `${cleaned.text.slice(0, 157)}...` : cleaned.text;
+    const deliveries = queueLeagueChatNotifications(db, {
+      members,
+      sender: user,
+      mentions,
+      adminIds: divisionChatAdminIds(db, league.id),
+      chatKey: divisionChatNotifyKey(league.id),
+      chatName: `${divisionName(league)} chat`,
+      url: `/division-chats/${league.id}`,
+      type: "division_chat",
+      preview,
+    });
     writeDb(db);
-    return json(res, 200, { ok: true, chat: publicDivisionChat(db, user, league) });
+    dispatchNotifications(deliveries);
+    return json(res, 200, { ok: true, chat: publicDivisionChat(db, user, league), notified: deliveries.length > 0 });
+  }
+
+  if (p === "/api/main-chat/settings" && method === "POST") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    if (!canAccessMainChat(user, mainChatScope(user, db))) {
+      return json(res, 403, { ok: false, error: "You can't view Main chat" });
+    }
+    const stored = db.users.find((item) => Number(item.id) === Number(user.id));
+    const notifyPref = setChatNotifyPref(stored, mainChatNotifyKey(), body.notify ?? body.notifyPref);
+    writeDb(db);
+    return json(res, 200, { ok: true, notifyPref, chat: publicMainChat(db, stored) });
   }
 
   if (p === "/api/main-chat" && (method === "GET" || method === "POST")) {
@@ -4309,15 +4427,32 @@ async function handleApi(req, res, url) {
       return json(res, 400, { ok: false, error: "This chat is full" });
     }
     const now = new Date();
+    const members = mainChatMembers(db);
+    const mentionables = mentionablePeople(members);
+    const mentions = parseChatMentions(cleaned.text, mentionables);
     db.mainChatMessages.push({
       id: nextId(db.mainChatMessages),
       userId: user.id,
       body: cleaned.text,
+      mentions,
       createdAt: now.toISOString(),
     });
     markMainChatRead(db, user.id, now);
+    const preview = cleaned.text.length > 160 ? `${cleaned.text.slice(0, 157)}...` : cleaned.text;
+    const deliveries = queueLeagueChatNotifications(db, {
+      members,
+      sender: user,
+      mentions,
+      adminIds: mainChatAdminIds(db),
+      chatKey: mainChatNotifyKey(),
+      chatName: "Main chat",
+      url: "/main-chat",
+      type: "main_chat",
+      preview,
+    });
     writeDb(db);
-    return json(res, 200, { ok: true, chat: publicMainChat(db, user) });
+    dispatchNotifications(deliveries);
+    return json(res, 200, { ok: true, chat: publicMainChat(db, user), notified: deliveries.length > 0 });
   }
 
   if (p.startsWith("/api/admin")) {

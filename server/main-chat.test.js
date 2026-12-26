@@ -92,10 +92,16 @@ try {
     appJs.includes('data-main-chat-link="1"') &&
       appJs.includes("/main-chat") &&
       appJs.includes("MAIN CHAT") &&
-      appJs.includes('data-form="MAINCHAT"') &&
+      appJs.includes('form: "MAINCHAT"') &&
+      appJs.includes('links.push(["/main-chat", "MAIN CHAT"])') &&
+      appJs.includes("headerMainChatLink") &&
       appJs.includes("function mainChatPanel") &&
       appJs.includes("function pageMainChat") &&
       appJs.includes("data-main-chat-page") &&
+      appJs.includes("function mainChatPanel") &&
+      appJs.includes('sideLinks.push(["/main-chat", "MAIN CHAT"])') &&
+      appJs.includes("function leaguesMainChatTab") &&
+      appJs.includes("data-leagues-main-chat-tab") &&
       !appJs.includes("function mainChatPopup")
   );
   check(

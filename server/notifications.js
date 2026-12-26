@@ -184,6 +184,42 @@ export function statsActionDeliveries(to, { kind, fixture, leagueName, opponentN
   return outbox;
 }
 
+export function leagueChatDeliveries(to, fromUser, { chatName, preview, tagged = false, url = "/", type = "league_chat" } = {}) {
+  const fromName = displayName(fromUser);
+  const room = String(chatName || "chat");
+  const snippet = String(preview || "").trim();
+  const short = snippet.length > 140 ? `${snippet.slice(0, 137)}...` : snippet;
+  const subject = tagged ? `${fromName} tagged you in ${room}` : `New message in ${room}`;
+  const html =
+    `<p>Hi ${esc(displayName(to))},</p>` +
+    (tagged
+      ? `<p><b>${esc(fromName)}</b> tagged you in <b>${esc(room)}</b>.</p>`
+      : `<p><b>${esc(fromName)}</b> sent a message in <b>${esc(room)}</b>.</p>`) +
+    (snippet ? `<p>${esc(snippet)}</p>` : "") +
+    `<p>Open the chat on the league site to read it and reply.</p>` +
+    `<p>— TSH Darts League</p>`;
+  const text = tagged
+    ? short
+      ? `TSH: ${fromName} tagged you in ${room}: ${short}`
+      : `TSH: ${fromName} tagged you in ${room}.`
+    : short
+      ? `TSH: ${fromName} wrote in ${room}: ${short}`
+      : `TSH: ${fromName} wrote in ${room}.`;
+  const outbox = [];
+  enqueueChannels(outbox, to, {
+    type,
+    fixtureId: null,
+    email: { channel: "email", to: to?.email, subject, html, userId: to?.id, type, fixtureId: null },
+    text,
+    push: {
+      title: tagged ? `Tagged in ${room}` : `New message in ${room}`,
+      body: short || (tagged ? `${fromName} tagged you.` : `${fromName} sent a message.`),
+      url,
+    },
+  });
+  return outbox;
+}
+
 export function matchChatDeliveries(to, fromUser, fixture, leagueName, preview) {
   const fromName = displayName(fromUser);
   const snippet = String(preview || "").trim();

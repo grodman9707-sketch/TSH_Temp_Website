@@ -1,6 +1,6 @@
 // Unit tests for the match-notification engine. Run: `node server/notifications.test.js`
 // Uses the console dev-fallback (no EMAIL_API_KEY), so nothing is actually sent.
-import { matchChatDeliveries, runDueNotifications, statsActionDeliveries, statsAlertsFor } from "./notifications.js";
+import { leagueChatDeliveries, matchChatDeliveries, runDueNotifications, statsActionDeliveries, statsAlertsFor } from "./notifications.js";
 
 let failures = 0;
 function check(name, cond) {
@@ -148,6 +148,24 @@ const chat = matchChatDeliveries(chatUser, { name: "Sam" }, { id: 9, week: 2 }, 
 check("arrange chat with email off still builds SMS and push", chat.length === 2 && chat.some((m) => m.channel === "sms" && m.body.includes("Sam") && m.body.includes("Tuesday at 8?")) && chat.some((m) => m.channel === "push" && m.payload.url === "/my-matches?fixture=9"));
 const quiet = matchChatDeliveries({ id: 10, name: "Quiet", email: "q@x.com", notifyPrefs: { email: false, sms: false, push: false } }, { name: "Sam" }, { id: 9, week: 2 }, "League 1", "Hi");
 check("arrange chat with every channel off queues nothing", quiet.length === 0);
+
+const leagueChatUser = { id: 11, name: "Riley", email: "riley@x.com", phone: "+447911123456", phoneVerifiedAt: verified, notifyPrefs: { email: true, sms: true, push: true }, pushSubscriptions: [sub] };
+const leagueChat = leagueChatDeliveries(leagueChatUser, { name: "Sam" }, { chatName: "Main chat", preview: "Hello league", tagged: false, url: "/main-chat", type: "main_chat" });
+check(
+  "a new Main chat message emails, texts, and alerts a member",
+  leagueChat.length === 3 &&
+    leagueChat.some((m) => m.channel === "email" && m.type === "main_chat" && m.subject.includes("New message in Main chat") && m.html.includes("Hello league")) &&
+    leagueChat.some((m) => m.channel === "sms" && m.body.includes("Main chat") && m.body.includes("Hello league")) &&
+    leagueChat.some((m) => m.channel === "push" && m.payload.url === "/main-chat")
+);
+const taggedChat = leagueChatDeliveries(leagueChatUser, { name: "Sam" }, { chatName: "Division 1 chat", preview: "@Riley can you play?", tagged: true, url: "/division-chats/1", type: "division_chat_tag" });
+check(
+  "a tag uses the same notification channels and names the chat",
+  taggedChat.some((m) => m.channel === "email" && m.type === "division_chat_tag" && m.subject.includes("tagged you") && m.html.includes("@Riley can you play?")) &&
+    taggedChat.some((m) => m.channel === "push" && m.payload.title.includes("Tagged in Division 1 chat") && m.payload.url === "/division-chats/1")
+);
+const quietLeague = leagueChatDeliveries({ id: 12, name: "Quiet", email: "quiet@x.com", notifyPrefs: { email: false, sms: false, push: false } }, { name: "Sam" }, { chatName: "Main chat", preview: "Hi", tagged: true, url: "/main-chat", type: "main_chat_tag" });
+check("league chat with every channel off queues nothing", quietLeague.length === 0);
 
 const confirmUser = { id: 2, name: "Away", email: "away@x.com", phone: "+447911123456", phoneVerifiedAt: verified, notifyPrefs: { email: true, sms: true, push: true }, pushSubscriptions: [sub] };
 const confirmMail = statsActionDeliveries(confirmUser, { kind: "confirm", fixture: { id: 40, week: 2 }, leagueName: "League 1", opponentName: "Home", note: "" });
