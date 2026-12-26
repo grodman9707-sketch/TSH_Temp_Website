@@ -63,6 +63,7 @@ export function canViewFixtureChat(fixture, user, scope = {}) {
 
 export function canPostFixtureChat(fixture, user, scope = {}) {
   if (!user || chatPhase(fixture) !== "open") return false;
+  if (scope.owner) return true;
   if (scope.released === false) return false;
   if (inMatch(fixture, user)) return true;
   const leagues = (scope.adminLeagueIds || []).map(Number);
