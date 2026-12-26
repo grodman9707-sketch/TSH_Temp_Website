@@ -151,7 +151,7 @@ check("jumping a desk tool opens that section", appJs.includes("function revealD
 check("daily work boxes are collapsible", ["approve-stats", "place-player", "fixtures", "owner-override", "league-requests"].every((id) => appJs.includes(`id: "${id}"`)));
 check("stat tiles jump to the matching desk tool", appJs.includes('class="desk-stat-link"') && appJs.includes('"approve-stats"') && appJs.includes('"pending-signups"'));
 check("jump menu stays sticky under the site header", css.includes(".desk-jump") && css.includes("position: sticky") && css.includes(".desk-jump-link"));
-check("cache bust covers the desk jump menu", html.includes("app.js?v=107") && html.includes("styles.css?v=107"));
+check("cache bust covers the desk jump menu", html.includes("app.js?v=108") && html.includes("styles.css?v=108"));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tsh-desk-nav-"));
 const port = 18000 + Math.floor(Math.random() * 2000);
@@ -293,6 +293,90 @@ try {
     })()`
   );
   check("To confirm tile opens Approve match stats", tileJump.open === true && tileJump.hash === "#approve-stats");
+
+  const afterJumpStay = await evalValue(
+    cdp,
+    `(() => {
+      document.querySelector('[data-desk-jump="place-player"]').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    `(() => {
+      const box = document.getElementById("place-player");
+      const nav = document.querySelector(".desk-jump");
+      if (!box || !nav) return null;
+      const top = box.getBoundingClientRect().top;
+      const navBottom = nav.getBoundingClientRect().bottom;
+      return window.scrollY > 200 && top >= navBottom - 4 && top < navBottom + 80 ? true : null;
+    })()`
+  );
+  await evalValue(
+    cdp,
+    `(() => {
+      window.scrollTo(0, 0);
+      document.querySelector("[data-act=open-menu]")?.click();
+      return true;
+    })()`
+  );
+  const noHashJump = await waitFor(
+    cdp,
+    `(() => {
+      if (!document.querySelector(".sidebar.open")) return null;
+      return { scrollY: window.scrollY, hash: location.hash };
+    })()`
+  );
+  check("opening the menu after a desk jump does not re-scroll to the hash", afterJumpStay === true && noHashJump.scrollY < 40);
+  await evalValue(cdp, `document.querySelector("[data-act=close-menu]")?.click()`);
+  await waitFor(cdp, `!document.querySelector(".sidebar.open")`);
+
+  const chatNav = await evalValue(
+    cdp,
+    `(() => {
+      window.scrollTo(0, 0);
+      const link = document.querySelector("[data-division-chat-link]");
+      const href = link?.getAttribute("href") || "";
+      link?.click();
+      return { href, hash: location.hash };
+    })()`
+  );
+  const chatPage = await waitFor(
+    cdp,
+    `(() => {
+      const page = document.querySelector("[data-division-chat-page]");
+      const composer = document.querySelector('.division-chat-composer textarea[name="body"]');
+      if (!page || !location.pathname.startsWith("/division-chats/")) return null;
+      return {
+        path: location.pathname,
+        title: document.querySelector(".division-chat-title")?.textContent || "",
+        composer: Boolean(composer),
+        popup: Boolean(document.querySelector(".chat-modal")),
+        log: Boolean(document.querySelector(".division-chat-log")),
+      };
+    })()`
+  );
+  check("Admin desk division chat opens its own page", Boolean(chatNav.href) && chatPage.path === chatNav.href && chatPage.composer && chatPage.log && !chatPage.popup);
+  const sent = await evalValue(
+    cdp,
+    `(() => {
+      const form = document.querySelector('form[data-form="DIVISIONCHAT"]');
+      const box = form?.querySelector('textarea[name="body"]');
+      if (!form || !box) return false;
+      box.value = "Owner desk chat check";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      form.requestSubmit();
+      return true;
+    })()`
+  );
+  const posted = await waitFor(
+    cdp,
+    `(() => {
+      const body = [...document.querySelectorAll(".division-chat-msg .match-chat-body")].map((el) => el.textContent);
+      return body.includes("Owner desk chat check") ? { ok: true, path: location.pathname } : null;
+    })()`
+  );
+  check("division chat page can send a message", sent === true && posted.ok === true && posted.path === chatNav.href);
 
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 390,
