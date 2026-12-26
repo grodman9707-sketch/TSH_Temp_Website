@@ -100,7 +100,12 @@ try {
   const chatPage = await fetch(`http://127.0.0.1:${port}/division-chats/1`);
   const chatHtml = await chatPage.text();
   check("division chat URLs serve the app shell", chatPage.ok && chatHtml.includes("/app.js"));
-  check("the league-wide Main chat is not in this change", !appJs.includes("MAIN CHAT") && !appJs.includes("/api/main-chat"));
+  check(
+    "division chat page stays a full page, not a popup",
+    appJs.includes("function pageDivisionChat") &&
+      appJs.includes("division-chat-page") &&
+      !appJs.includes("function divisionChatPopup")
+  );
 
   const owner = await api(port, "/api/auth/login", {
     method: "POST",
