@@ -1,6 +1,7 @@
-// League-wide Main chat: one room for the whole league. Placed league members,
-// division admins, head admins, and owners can read and post. Pending reserve
-// players who have signed up but are not yet placed are not members yet.
+// League-wide Main chat: one room for the whole league. Everyone signed up for
+// the league can read and post, including pending reserve players who are not
+// yet placed. Placed players, division admins, head admins, and owners stay
+// included. Signed-out visitors and anyone who is not signed up are denied.
 // Owners can use this chat even when they are not placed in a division.
 
 import { CHAT_MAX_BODY, cleanChatBody } from "./fixtureChat.js";
@@ -17,7 +18,8 @@ export function canAccessMainChat(user, scope = {}) {
   if (!user) return false;
   if (scope.owner || scope.headAdmin) return true;
   if ((scope.adminLeagueIds || []).map(Number).filter(Boolean).length) return true;
-  return (scope.leagueIds || []).map(Number).filter(Boolean).length > 0;
+  if ((scope.leagueIds || []).map(Number).filter(Boolean).length > 0) return true;
+  return Boolean(scope.signedUp);
 }
 
 export function canPostMainChat(user, scope = {}) {

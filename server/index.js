@@ -388,6 +388,7 @@ function publicUser(u, db) {
     },
     timezone: u.timezone || "",
     hasPendingApplication: db ? userHasPendingApplication(db, u.id) : false,
+    signedUpForLeague: db ? userSignedUpForLeague(db, u) : false,
     fullyPlaced: db ? isFullyPlaced(db, u) : false,
     leagues: db ? userLeagueSummaries(db, u) : [],
     injuredLeagueIds: injuredLeagueIds(u),
@@ -424,6 +425,17 @@ function identityConflict(db, { email, username, dartcounterName } = {}, exclude
 }
 function userHasPendingApplication(db, userId) {
   return (db.applications || []).some((a) => Number(a.userId) === Number(userId) && a.status === "pending");
+}
+function userHasLeagueSignup(db, userId) {
+  return (db.applications || []).some(
+    (a) => Number(a.userId) === Number(userId) && (a.status === "pending" || a.status === "placed")
+  );
+}
+function userSignedUpForLeague(db, user) {
+  if (!user) return false;
+  if (isOwner(user) || isHeadAdmin(user) || isDivisionAdmin(user)) return true;
+  if (userLeagueIds(user).length) return true;
+  return userHasLeagueSignup(db, user.id);
 }
 function publicApproval(a, db) {
   const target = db.users.find((u) => u.id === a.targetUserId);
@@ -2759,12 +2771,13 @@ function divisionChatResponse(db, user, leagueId) {
   return { league };
 }
 
-function mainChatScope(user) {
+function mainChatScope(user, db) {
   return {
     owner: isOwner(user),
     headAdmin: isHeadAdmin(user),
     leagueIds: userLeagueIds(user),
     adminLeagueIds: adminLeagueIds(user),
+    signedUp: db ? userSignedUpForLeague(db, user) : false,
   };
 }
 function publicMainChat(db, user, { markRead = false } = {}) {
@@ -2780,7 +2793,7 @@ function publicMainChat(db, user, { markRead = false } = {}) {
     unread: unreadIds.has(Number(message.id)),
   }));
   if (markRead) markMainChatRead(db, user.id);
-  const scope = mainChatScope(user);
+  const scope = mainChatScope(user, db);
   return {
     canPost: canPostMainChat(user, scope),
     unread: unread.length,
@@ -2792,7 +2805,7 @@ function mainChatSummary(db, user) {
   const messages = messagesForMainChat(db);
   const latest = messages[messages.length - 1] || null;
   return {
-    canPost: canPostMainChat(user, mainChatScope(user)),
+    canPost: canPostMainChat(user, mainChatScope(user, db)),
     unread: pending.length,
     lastMessage: latest
       ? { body: latest.body, createdAt: latest.createdAt, name: chatPlayerName(db, latest.userId) }
@@ -4274,7 +4287,7 @@ async function handleApi(req, res, url) {
 
   if (p === "/api/main-chat" && (method === "GET" || method === "POST")) {
     if (!user) return json(res, 401, { ok: false, error: "Login required" });
-    if (!canAccessMainChat(user, mainChatScope(user))) {
+    if (!canAccessMainChat(user, mainChatScope(user, db))) {
       return json(res, 403, { ok: false, error: "You can't view Main chat" });
     }
     if (method === "GET") {
@@ -4287,8 +4300,8 @@ async function handleApi(req, res, url) {
       if (beforeRead !== afterRead) writeDb(db);
       return json(res, 200, { ok: true, chat });
     }
-    if (!canPostMainChat(user, mainChatScope(user))) {
-      return json(res, 403, { ok: false, error: "Only league members, division admins, head admins, or owners can send a message" });
+    if (!canPostMainChat(user, mainChatScope(user, db))) {
+      return json(res, 403, { ok: false, error: "Only people signed up for the league, division admins, head admins, or owners can send a message" });
     }
     const cleaned = cleanMainChatBody(body.body ?? body.text);
     if (cleaned.error) return json(res, 400, { ok: false, error: cleaned.error });

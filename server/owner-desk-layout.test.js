@@ -196,13 +196,20 @@ try {
     cdp,
     `(() => {
       const root = document.querySelector(".max-w-7xl");
-      if (!root || !root.querySelector("h1")?.textContent.includes("Owner desk")) return null;
-      const labels = [...root.children].map((el) => {
+      if (!root || !root.querySelector("h1")?.textContent.includes("Owner desk") || !root.querySelector(".desk-tabs")) return null;
+      const sectionLabel = (el) => {
         const fold = el.getAttribute?.("data-desk-fold");
         if (fold) return fold;
         const title = el.querySelector("h2")?.textContent?.trim();
-        return title || el.tagName;
-      });
+        return title || el.id || el.tagName;
+      };
+      const labels = [...root.querySelectorAll("[data-desk-panel]")].flatMap((panel) => [...panel.children].map(sectionLabel));
+      const panelIds = Object.fromEntries(
+        [...root.querySelectorAll("[data-desk-panel]")].map((panel) => [
+          panel.getAttribute("data-desk-panel"),
+          [...panel.children].map(sectionLabel),
+        ])
+      );
       const boxes = Object.fromEntries(
         [...root.querySelectorAll("details.desk-box")].map((el) => [el.getAttribute("data-desk-fold"), el.open])
       );
@@ -211,6 +218,7 @@ try {
       const head = [...root.querySelectorAll("h2")].find((h) => h.textContent.trim() === "Head Admins");
       return {
         labels,
+        panelIds,
         boxes,
         recentInside: Boolean(recent),
         recentOpen: recent ? recent.open : null,
@@ -228,13 +236,16 @@ try {
 
   const labels = layout.labels;
   const at = (name) => labels.indexOf(name);
-  check("owners box is the first desk section", at("owners") >= 0 && at("owners") < at("Contact cards"));
-  check("contact cards sit under owners", at("Contact cards") >= 0 && at("Contact cards") < at("post-announcement"));
-  check("post announcement follows contact cards", at("post-announcement") >= 0 && at("post-announcement") < at("staff-activity"));
-  check("post announcement is not left at the bottom", at("post-announcement") < at("pending-signups"));
-  check("regions box follows staff activity", at("staff-activity") < at("regions"));
-  check("division admins follow regions", at("regions") < at("division-admins"));
-  check("pending sign-ups stay after match approval", at("approve-stats") < at("pending-signups"));
+  const panelHas = (tab, name) => (layout.panelIds[tab] || []).includes(name);
+  check("owners box is on the Staff tab", panelHas("staff", "owners") && panelHas("staff", "Contact cards"));
+  check("contact cards sit under owners", at("owners") >= 0 && at("owners") < at("Contact cards"));
+  check("staff activity follows contact cards", at("Contact cards") < at("staff-activity"));
+  check("head admins follow staff activity", at("staff-activity") < at("head-admins"));
+  check("division admins follow head admins", at("head-admins") < at("division-admins"));
+  check("regions and announcements sit on the League tab", panelHas("league", "regions") && panelHas("league", "post-announcement") && panelHas("league", "email-notifications"));
+  check("match tools sit on the Matches tab", panelHas("matches", "approve-stats") && panelHas("matches", "fixtures") && panelHas("matches", "manage-fixtures"));
+  check("player tools sit on the Players tab", panelHas("players", "pending-signups") && panelHas("players", "place-player") && panelHas("players", "owner-override"));
+  check("manage fixtures sits above overwrite match stats", layout.manageBeforeOverwrite === true);
   check("owners box starts collapsed", layout.boxes.owners === false);
   check("staff activity starts collapsed", layout.boxes["staff-activity"] === false);
   check("regions box starts collapsed", layout.boxes.regions === false);
@@ -244,7 +255,6 @@ try {
   check("recent log is inside staff activity and starts collapsed", layout.recentInside && layout.recentOpen === false);
   check("contact cards stay open", layout.contactWrapped === false);
   check("head admins start collapsed", layout.headWrapped === true && layout.boxes["head-admins"] === false);
-  check("manage fixtures sits above overwrite match stats", layout.manageBeforeOverwrite === true);
   check("approve match stats starts collapsed when nothing is waiting", layout.boxes["approve-stats"] === false);
   check("place a player starts collapsed", layout.boxes["place-player"] === false);
   check("fixtures start collapsed", layout.boxes.fixtures === false);
@@ -253,14 +263,17 @@ try {
   const toggled = await evalValue(
     cdp,
     `(() => {
+      document.querySelector('[data-desk-tab-btn="staff"]').click();
       const owners = document.querySelector('[data-desk-fold="owners"]');
       owners.querySelector("summary").click();
       const staff = document.querySelector('[data-desk-fold="staff-activity"]');
       staff.querySelector("summary").click();
       const recent = staff.querySelector('[data-desk-fold="staff-recent-log"]');
       recent.querySelector("summary").click();
+      document.querySelector('[data-desk-tab-btn="league"]').click();
       const regions = document.querySelector('[data-desk-fold="regions"]');
       regions.querySelector("summary").click();
+      document.querySelector('[data-desk-tab-btn="staff"]').click();
       return {
         owners: owners.open,
         staff: staff.open,
@@ -300,6 +313,7 @@ try {
   const closed = await evalValue(
     cdp,
     `(() => {
+      document.querySelector('[data-desk-tab-btn="staff"]').click();
       const owners = document.querySelector('[data-desk-fold="owners"]');
       owners.querySelector("summary").click();
       const body = owners.querySelector(".desk-box-body");

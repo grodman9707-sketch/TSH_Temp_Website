@@ -1,4 +1,4 @@
-// Admin desk jump menu and collapsed daily-work boxes.
+// Admin desk tabs and collapsed daily-work boxes.
 // Run: `node server/admin-desk-nav.test.js`
 import { spawn, spawnSync } from "child_process";
 import fs from "fs";
@@ -146,12 +146,12 @@ async function waitFor(cdp, expression, timeoutMs = 12000) {
 const appJs = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
 const css = fs.readFileSync(path.join(root, "public/styles.css"), "utf8");
 const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
-check("desk jump menu is rendered on the admin page", appJs.includes("function deskJumpNav") && appJs.includes("Jump to a desk tool"));
-check("jumping a desk tool opens that section", appJs.includes("function revealDeskSection") && appJs.includes("data-desk-jump"));
+check("desk tabs are rendered on the admin page", appJs.includes("function deskTabs") && appJs.includes('data-desk-tab-btn="') && appJs.includes('["matches", "Matches"'));
+check("jumping a desk tool opens that section", appJs.includes("function revealDeskSection") && appJs.includes("data-desk-jump") && appJs.includes("function setDeskTab"));
 check("daily work boxes are collapsible", ["approve-stats", "place-player", "fixtures", "owner-override", "league-requests"].every((id) => appJs.includes(`id: "${id}"`)));
 check("stat tiles jump to the matching desk tool", appJs.includes('class="desk-stat-link"') && appJs.includes('"approve-stats"') && appJs.includes('"pending-signups"'));
-check("jump menu stays sticky under the site header", css.includes(".desk-jump") && css.includes("position: sticky") && css.includes(".desk-jump-link"));
-check("cache bust covers the desk jump menu", html.includes("app.js?v=109") && html.includes("styles.css?v=109"));
+check("desk tabs stay sticky under the site header", css.includes(".desk-tabs") && css.includes("position: sticky") && css.includes(".desk-tab.is-on"));
+check("cache bust covers the desk tabs", html.includes("app.js?v=110") && html.includes("styles.css?v=110"));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tsh-desk-nav-"));
 const port = 18000 + Math.floor(Math.random() * 2000);
@@ -207,17 +207,20 @@ try {
   const desk = await waitFor(
     cdp,
     `(() => {
-      const nav = document.querySelector(".desk-jump");
+      const nav = document.querySelector(".desk-tabs");
       const root = document.querySelector(".max-w-7xl");
       if (!nav || !root?.querySelector("h1")?.textContent.includes("Owner desk")) return null;
-      const groups = [...nav.querySelectorAll(".desk-jump-label")].map((el) => el.textContent.trim());
-      const jumps = [...nav.querySelectorAll("[data-desk-jump]")].map((el) => el.getAttribute("data-desk-jump"));
+      const tabs = [...nav.querySelectorAll("[data-desk-tab-btn]")].map((el) => el.textContent.trim().replace(/\\d+$/, "").trim());
       const tiles = [...document.querySelectorAll(".desk-stat-link")].map((el) => el.getAttribute("data-desk-jump"));
+      const visible = [...document.querySelectorAll("[data-desk-panel]")].filter((el) => !el.hidden).map((el) => el.getAttribute("data-desk-panel"));
       return {
-        groups,
-        jumps,
+        tabs,
         tiles,
+        visible,
         sticky: getComputedStyle(nav).position === "sticky",
+        matchesOn: nav.querySelector('[data-desk-tab-btn="matches"]')?.classList.contains("is-on") === true,
+        approveVisible: document.getElementById("approve-stats")?.closest("[data-desk-panel]")?.hidden === false,
+        placeHidden: document.getElementById("place-player")?.closest("[data-desk-panel]")?.hidden === true,
         approveOpen: document.getElementById("approve-stats")?.open ?? null,
         placeOpen: document.getElementById("place-player")?.open ?? null,
         fixturesOpen: document.getElementById("fixtures")?.open ?? null,
@@ -227,33 +230,32 @@ try {
     })()`
   );
 
-  check("jump menu groups matches, players, staff, and league", ["Matches", "Players", "Staff", "League"].every((name) => desk.groups.includes(name)));
-  check("jump menu reaches daily match and player tools", ["approve-stats", "fixtures", "place-player", "manage-fixtures", "overwrite-stats"].every((id) => desk.jumps.includes(id)));
-  check("jump menu stays on screen while scrolling", desk.sticky === true);
-  await evalValue(cdp, `window.scrollTo(0, 900)`);
+  check("desk shows Matches, Players, Staff, and League tabs", ["Matches", "Players", "Staff", "League"].every((name) => desk.tabs.includes(name)));
+  check("owner desk opens on the Matches tab", desk.matchesOn === true && desk.visible.join(",") === "matches");
+  check("Matches tab shows approve stats and hides Place a player", desk.approveVisible === true && desk.placeHidden === true);
+  check("desk tabs stay on screen while scrolling", desk.sticky === true);
+  await evalValue(cdp, `window.scrollTo(0, 400)`);
   await new Promise((r) => setTimeout(r, 200));
   const desktopFit = await evalValue(
     cdp,
     `(() => {
-      const nav = document.querySelector(".desk-jump");
+      const nav = document.querySelector(".desk-tabs");
       const header = document.querySelector(".site-nav");
-      const league = [...nav.querySelectorAll(".desk-jump-label")].find((el) => el.textContent.trim() === "League");
-      const last = nav.querySelector('[data-desk-jump="email-notifications"]');
+      const league = nav.querySelector('[data-desk-tab-btn="league"]');
       const bg = getComputedStyle(nav).backgroundColor;
       return {
         belowHeader: nav.getBoundingClientRect().top + 0.5 >= header.getBoundingClientRect().bottom,
         leagueVisible: Boolean(league && league.getBoundingClientRect().right <= window.innerWidth - 8),
-        alertsVisible: Boolean(last && last.getBoundingClientRect().right <= window.innerWidth - 8),
         opaque: bg.startsWith("rgba(9, 11, 17, 0.9") || bg === "rgb(9, 11, 17)",
       };
     })()`
   );
-  check("jump menu sits fully below the site header", desktopFit.belowHeader === true);
-  check("desktop jump menu shows the League tools without clipping", desktopFit.leagueVisible === true && desktopFit.alertsVisible === true);
-  check("sticky jump menu is opaque enough to hide the desk behind it", desktopFit.opaque === true);
+  check("desk tabs sit fully below the site header", desktopFit.belowHeader === true);
+  check("desktop tabs show League without clipping", desktopFit.leagueVisible === true);
+  check("sticky desk tabs are opaque enough to hide the desk behind them", desktopFit.opaque === true);
   check("stat tiles jump to place, reserve, approve, and fixtures", desk.tiles.join(",") === "place-player,pending-signups,approve-stats,fixtures");
   check("daily work starts collapsed", desk.approveOpen === false && desk.placeOpen === false && desk.fixturesOpen === false && desk.overrideOpen === false);
-  check("collapsed owner desk is shorter than four desktop screens", desk.height < 3200);
+  check("Matches tab is shorter than four desktop screens", desk.height < 3200);
 
   const jumped = await evalValue(
     cdp,
@@ -263,22 +265,24 @@ try {
       return {
         open: box?.open === true,
         hash: location.hash,
-        top: box ? box.getBoundingClientRect().top : null,
+        tab: document.querySelector('[data-desk-tab-btn="players"]')?.classList.contains("is-on") === true,
+        visible: box?.closest("[data-desk-panel]")?.hidden === false,
       };
     })()`
   );
   check("Place a player jump opens that box", jumped.open === true);
+  check("Place a player jump switches to the Players tab", jumped.tab === true && jumped.visible === true);
   check("Place a player jump updates the address hash", jumped.hash === "#place-player");
 
   const afterScroll = await waitFor(
     cdp,
     `(() => {
       const box = document.getElementById("place-player");
-      const nav = document.querySelector(".desk-jump");
-      if (!box || !nav) return null;
+      const nav = document.querySelector(".desk-tabs");
+      if (!box || !nav || box.closest("[data-desk-panel]")?.hidden) return null;
       const top = box.getBoundingClientRect().top;
       const navBottom = nav.getBoundingClientRect().bottom;
-      if (!(window.scrollY > 200 && top >= navBottom - 4 && top < navBottom + 80)) return null;
+      if (!(top >= navBottom - 4 && top < navBottom + 120)) return null;
       return { top, navBottom, scrolled: true };
     })()`
   );
@@ -287,12 +291,30 @@ try {
   const tileJump = await evalValue(
     cdp,
     `(() => {
+      document.querySelector('[data-desk-tab-btn="matches"]').click();
       document.querySelector('.desk-stat-link[data-desk-jump="approve-stats"]').click();
       const box = document.getElementById("approve-stats");
-      return { open: box?.open === true, hash: location.hash };
+      return {
+        open: box?.open === true,
+        hash: location.hash,
+        tab: document.querySelector('[data-desk-tab-btn="matches"]')?.classList.contains("is-on") === true,
+      };
     })()`
   );
-  check("To confirm tile opens Approve match stats", tileJump.open === true && tileJump.hash === "#approve-stats");
+  check("To confirm tile opens Approve match stats", tileJump.open === true && tileJump.hash === "#approve-stats" && tileJump.tab === true);
+
+  const staffTab = await evalValue(
+    cdp,
+    `(() => {
+      document.querySelector('[data-desk-tab-btn="staff"]').click();
+      return {
+        staffOn: document.querySelector('[data-desk-tab-btn="staff"]')?.classList.contains("is-on") === true,
+        ownersVisible: document.getElementById("owners")?.closest("[data-desk-panel]")?.hidden === false,
+        matchesHidden: document.querySelector('[data-desk-panel="matches"]')?.hidden === true,
+      };
+    })()`
+  );
+  check("Staff tab shows Owners and hides Matches", staffTab.staffOn === true && staffTab.ownersVisible === true && staffTab.matchesHidden === true);
 
   const afterJumpStay = await evalValue(
     cdp,
@@ -305,11 +327,11 @@ try {
     cdp,
     `(() => {
       const box = document.getElementById("place-player");
-      const nav = document.querySelector(".desk-jump");
-      if (!box || !nav) return null;
+      const nav = document.querySelector(".desk-tabs");
+      if (!box || !nav || box.closest("[data-desk-panel]")?.hidden) return null;
       const top = box.getBoundingClientRect().top;
       const navBottom = nav.getBoundingClientRect().bottom;
-      return window.scrollY > 200 && top >= navBottom - 4 && top < navBottom + 80 ? true : null;
+      return top >= navBottom - 4 && top < navBottom + 120 ? true : null;
     })()`
   );
   await evalValue(
@@ -388,22 +410,22 @@ try {
   const mobile = await waitFor(
     cdp,
     `(() => {
-      const nav = document.querySelector(".desk-jump");
+      const nav = document.querySelector(".desk-tabs");
       if (!nav || !document.querySelector("h1")?.textContent.includes("Owner desk")) return null;
-      const groups = nav.querySelector(".desk-jump-groups");
+      const tabs = [...nav.querySelectorAll("[data-desk-tab-btn]")];
       return {
         jumpVisible: nav.getBoundingClientRect().height > 40,
-        overflowX: groups ? getComputedStyle(groups).overflowX : "",
+        tabCount: tabs.length,
+        tabsFit: tabs.every((el) => el.getBoundingClientRect().right <= window.innerWidth - 4),
         pageOverflow: document.documentElement.scrollWidth <= window.innerWidth + 2,
         height: document.documentElement.scrollHeight,
       };
     })()`
   );
-  check("mobile desk still shows the jump menu", mobile.jumpVisible === true);
-  check("mobile jump menu scrolls sideways instead of wrapping off the page", mobile.overflowX === "auto" || mobile.overflowX === "scroll");
-  check("mobile jump menu tells staff to swipe for more tools", await evalValue(cdp, `getComputedStyle(document.querySelector(".desk-jump-hint")).display !== "none"`));
+  check("mobile desk still shows the tabs", mobile.jumpVisible === true && mobile.tabCount === 4);
+  check("mobile tabs stay on one row", mobile.tabsFit === true);
   check("mobile desk does not spill sideways", mobile.pageOverflow === true);
-  check("collapsed mobile owner desk is shorter than eight phone screens", mobile.height < 6800);
+  check("collapsed mobile Matches tab is shorter than eight phone screens", mobile.height < 6800);
 
   ws.close();
 } finally {

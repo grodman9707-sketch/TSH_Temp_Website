@@ -23,7 +23,9 @@ console.log("Unit: Main chat membership:");
   const player = { id: 1 };
   check("a placed player can access Main chat", canAccessMainChat(player, { leagueIds: [3] }));
   check("a placed player can post in Main chat", canPostMainChat(player, { leagueIds: [3] }));
-  check("a pending reserve player cannot access", !canAccessMainChat(player, { leagueIds: [], adminLeagueIds: [] }));
+  check("a pending reserve player can access", canAccessMainChat(player, { leagueIds: [], adminLeagueIds: [], signedUp: true }));
+  check("a pending reserve player can post", canPostMainChat(player, { signedUp: true }));
+  check("a signed-in account that is not signed up cannot access", !canAccessMainChat(player, { leagueIds: [], adminLeagueIds: [], signedUp: false }));
   check("a division admin can access", canAccessMainChat({ id: 9 }, { adminLeagueIds: [3] }));
   check("an owner can access", canAccessMainChat({ id: 5 }, { owner: true, leagueIds: [], adminLeagueIds: [] }));
   check("an owner can post", canPostMainChat({ id: 5 }, { owner: true, leagueIds: [], adminLeagueIds: [] }));
@@ -158,9 +160,33 @@ try {
   check("member can read", memberRead.status === 200 && memberRead.data.chat.messages.some((message) => message.body === "Anyone watching the darts tonight?"));
 
   const pendingRead = await api(port, "/api/main-chat", { token: pending.data.token });
-  const pendingPost = await api(port, "/api/main-chat", { method: "POST", token: pending.data.token, body: { body: "hello" } });
-  check("non-member cannot read", pendingRead.status === 403);
-  check("non-member cannot post", pendingPost.status === 403);
+  check("pending reserve player can read", pendingRead.status === 200 && pendingRead.data.chat.canPost === true);
+  check(
+    "pending reserve player can see the member message",
+    pendingRead.data.chat.messages.some((message) => message.body === "Anyone watching the darts tonight?")
+  );
+  const pendingPost = await api(port, "/api/main-chat", {
+    method: "POST",
+    token: pending.data.token,
+    body: { body: "Reserve player checking in." },
+  });
+  check("pending reserve player can post", pendingPost.status === 200 && pendingPost.data.chat.messages.some((message) => message.body === "Reserve player checking in."));
+
+  const created = await api(port, "/api/admin/create-player", {
+    method: "POST",
+    token: ownerTok,
+    body: { name: "Unlisted Account", email: "unlisted-account@test.com", password: "pass1234", dartcounterName: "UnlistedAccount" },
+  });
+  check("owner can create an unlisted account", created.status === 200 && created.data.user?.id);
+  const outsiderLogin = await api(port, "/api/auth/login", {
+    method: "POST",
+    body: { email: "unlisted-account@test.com", password: "pass1234" },
+  });
+  check("unlisted account can sign in", outsiderLogin.status === 200 && outsiderLogin.data.token);
+  const outsiderRead = await api(port, "/api/main-chat", { token: outsiderLogin.data.token });
+  const outsiderPost = await api(port, "/api/main-chat", { method: "POST", token: outsiderLogin.data.token, body: { body: "hello" } });
+  check("non-member cannot read", outsiderRead.status === 403);
+  check("non-member cannot post", outsiderPost.status === 403);
 
   const adminRead = await api(port, "/api/main-chat", { token: divAdmin.data.token });
   check("division admin can read", adminRead.status === 200 && adminRead.data.chat.canPost === true);
