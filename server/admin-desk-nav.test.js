@@ -151,7 +151,7 @@ check("jumping a desk tool opens that section", appJs.includes("function revealD
 check("daily work boxes are collapsible", ["approve-stats", "place-player", "fixtures", "owner-override", "league-requests"].every((id) => appJs.includes(`id: "${id}"`)));
 check("stat tiles jump to the matching desk tool", appJs.includes('class="desk-stat-link"') && appJs.includes('"approve-stats"') && appJs.includes('"pending-signups"'));
 check("desk tabs stay sticky under the site header", css.includes(".desk-tabs") && css.includes("position: sticky") && css.includes(".desk-tab.is-on"));
-check("cache bust covers the desk tabs", html.includes("app.js?v=112") && html.includes("styles.css?v=112"));
+check("cache bust covers the desk tabs", html.includes("app.js?v=113") && html.includes("styles.css?v=113"));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tsh-desk-nav-"));
 const port = 18000 + Math.floor(Math.random() * 2000);

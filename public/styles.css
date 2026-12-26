@@ -1850,6 +1850,58 @@ input, select, textarea {
 #desk-stats {
   scroll-margin-top: calc(12.5rem + env(safe-area-inset-top, 0px));
 }
+.hub-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.hub-stat {
+  display: block;
+  padding: 0.9rem 0.6rem;
+  color: inherit;
+  text-align: center;
+  text-decoration: none;
+}
+.hub-stat:hover,
+.hub-stat:focus-visible {
+  border-color: #e8b425;
+}
+.hub-box {
+  margin-top: 0.75rem;
+}
+.hub-chat-more {
+  min-width: 0;
+}
+.hub-chat-more > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  touch-action: manipulation;
+}
+.hub-chat-more > summary::-webkit-details-marker,
+.hub-chat-more > summary::marker {
+  display: none;
+  content: "";
+}
+.hub-chat-more[open] > summary {
+  border-color: #e8b425;
+  color: #e8b425;
+}
+.hub-chat-more-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
 @media (min-width: 768px) {
   .structure-add-div {
     grid-template-columns: 1fr 1fr auto;
