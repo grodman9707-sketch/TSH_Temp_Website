@@ -49,6 +49,16 @@ import {
   chatEmailDue,
   noteChatEmail,
 } from "./fixtureChat.js";
+import {
+  DIVISION_CHAT_MAX_MESSAGES,
+  sweepDivisionChats,
+  canAccessDivisionChat,
+  canPostDivisionChat,
+  messagesForDivision,
+  unreadForDivision,
+  markDivisionChatRead,
+  cleanChatBody as cleanDivisionChatBody,
+} from "./divisionChat.js";
 import { wallStringToUtc, isValidTimeZone, defaultTimezoneForRegional } from "./timezones.js";
 import { EXTRACT_STAT_FIELDS, hasNumericExtracted, overlayExtractedStats } from "../public/ocrParse.js";
 import { airtableConfigured, backupOverview, loadPostgresSnapshot, postgresConfigured, runOffsiteSync, scheduleOffsiteSync } from "./offsite.js";
@@ -299,11 +309,14 @@ function readDb() {
   ensureDartcounterCollections(db);
   if (!Array.isArray(db.matchChats)) db.matchChats = [];
   if (!Array.isArray(db.matchChatReads)) db.matchChatReads = [];
+  if (!Array.isArray(db.divisionChats)) db.divisionChats = [];
+  if (!Array.isArray(db.divisionChatReads)) db.divisionChatReads = [];
   if (!Array.isArray(db.tournaments)) db.tournaments = [];
   return db;
 }
 function writeDb(db) {
   sweepMatchChats(db);
+  sweepDivisionChats(db);
   writeJson(dbPath, db);
   scheduleOffsiteSync(() => readDb());
 }
@@ -2654,6 +2667,79 @@ function chatFixtureResponse(db, user, fixtureId) {
   return { fixture, scope, phase };
 }
 
+function divisionChatScope(user) {
+  return {
+    owner: isOwner(user),
+    headAdmin: isHeadAdmin(user),
+    leagueIds: userLeagueIds(user),
+    adminLeagueIds: adminLeagueIds(user),
+  };
+}
+function publicDivisionChat(db, user, league, { markRead = false } = {}) {
+  const unread = unreadForDivision(db, league.id, user.id);
+  const unreadIds = new Set(unread.map((message) => Number(message.id)));
+  const messages = messagesForDivision(db, league.id).map((message) => ({
+    id: message.id,
+    userId: message.userId,
+    name: chatPlayerName(db, message.userId),
+    body: message.body,
+    createdAt: message.createdAt,
+    mine: Number(message.userId) === Number(user.id),
+    unread: unreadIds.has(Number(message.id)),
+  }));
+  if (markRead) markDivisionChatRead(db, league.id, user.id);
+  const scope = divisionChatScope(user);
+  return {
+    leagueId: league.id,
+    leagueName: leagueTitle(db, league),
+    displayName: divisionName(league),
+    canPost: canPostDivisionChat(user, league.id, scope),
+    unread: unread.length,
+    messages,
+  };
+}
+function divisionChatListFor(db, user) {
+  const scope = divisionChatScope(user);
+  const chats = [];
+  for (const league of [...(db.leagues || [])].sort(compareLeagueOrder)) {
+    if (!canAccessDivisionChat(user, league.id, scope)) continue;
+    const pending = unreadForDivision(db, league.id, user.id);
+    const messages = messagesForDivision(db, league.id);
+    const latest = messages[messages.length - 1] || null;
+    chats.push({
+      leagueId: league.id,
+      leagueName: leagueTitle(db, league),
+      displayName: divisionName(league),
+      canPost: canPostDivisionChat(user, league.id, scope),
+      unread: pending.length,
+      lastMessage: latest
+        ? { body: latest.body, createdAt: latest.createdAt, name: chatPlayerName(db, latest.userId) }
+        : null,
+    });
+  }
+  return chats;
+}
+function divisionChatUnreadSummary(db, user) {
+  return divisionChatListFor(db, user)
+    .filter((chat) => chat.unread > 0)
+    .map((chat) => ({
+      leagueId: chat.leagueId,
+      leagueName: chat.leagueName,
+      displayName: chat.displayName,
+      count: chat.unread,
+      fromName: chat.lastMessage?.name || "",
+      latestAt: chat.lastMessage?.createdAt || "",
+    }));
+}
+function divisionChatResponse(db, user, leagueId) {
+  const league = (db.leagues || []).find((item) => item.id === Number(leagueId));
+  if (!league) return { status: 404, error: "Division not found" };
+  if (!canAccessDivisionChat(user, league.id, divisionChatScope(user))) {
+    return { status: 403, error: "You can't view this division chat" };
+  }
+  return { league };
+}
+
 function pickExtractedStats(body) {
   const out = {};
   for (const key of EXTRACT_STAT_FIELDS) {
@@ -3313,7 +3399,7 @@ async function handleApi(req, res, url) {
   }
 
   if (!user && p.startsWith("/api/") && p !== "/api/players" && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
-    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
+    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/division-chats", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
       return json(res, 401, { ok: false, error: "Login required" });
     }
   }
@@ -4045,7 +4131,7 @@ async function handleApi(req, res, url) {
       if (found.phase === "locked") {
         return json(res, 403, { ok: false, error: "This chat is locked while the result waits for admin approval" });
       }
-      return json(res, 403, { ok: false, error: "Only the two players, or that division's admin, can send a message" });
+      return json(res, 403, { ok: false, error: "Only the two players, that division's admin, or an owner can send a message" });
     }
     const cleaned = cleanChatBody(body.body ?? body.text);
     if (cleaned.error) return json(res, 400, { ok: false, error: cleaned.error });
@@ -4078,6 +4164,52 @@ async function handleApi(req, res, url) {
     writeDb(db);
     dispatchNotifications(deliveries);
     return json(res, 200, { ok: true, chat: publicFixtureChat(db, user, fixture), notified: deliveries.length > 0 });
+  }
+
+  if (method === "GET" && p === "/api/division-chats") {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    if (url.searchParams.get("summary") === "1") {
+      return json(res, 200, { ok: true, unread: divisionChatUnreadSummary(db, user) });
+    }
+    return json(res, 200, { ok: true, chats: divisionChatListFor(db, user) });
+  }
+
+  const divisionChatMatch = p.match(/^\/api\/division-chats\/(\d+)$/);
+  if (divisionChatMatch && (method === "GET" || method === "POST")) {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    const found = divisionChatResponse(db, user, divisionChatMatch[1]);
+    if (found.error) return json(res, found.status, { ok: false, error: found.error });
+    const league = found.league;
+    if (method === "GET") {
+      const beforeRead = (db.divisionChatReads || []).find(
+        (stamp) => Number(stamp.leagueId) === Number(league.id) && Number(stamp.userId) === Number(user.id)
+      )?.readAt;
+      const chat = publicDivisionChat(db, user, league, { markRead: true });
+      const afterRead = (db.divisionChatReads || []).find(
+        (stamp) => Number(stamp.leagueId) === Number(league.id) && Number(stamp.userId) === Number(user.id)
+      )?.readAt;
+      if (beforeRead !== afterRead) writeDb(db);
+      return json(res, 200, { ok: true, chat });
+    }
+    if (!canPostDivisionChat(user, league.id, divisionChatScope(user))) {
+      return json(res, 403, { ok: false, error: "Only players in this division, that division's admin, head admins, or owners can send a message" });
+    }
+    const cleaned = cleanDivisionChatBody(body.body ?? body.text);
+    if (cleaned.error) return json(res, 400, { ok: false, error: cleaned.error });
+    if (messagesForDivision(db, league.id).length >= DIVISION_CHAT_MAX_MESSAGES) {
+      return json(res, 400, { ok: false, error: "This chat is full" });
+    }
+    const now = new Date();
+    db.divisionChats.push({
+      id: nextId(db.divisionChats),
+      leagueId: league.id,
+      userId: user.id,
+      body: cleaned.text,
+      createdAt: now.toISOString(),
+    });
+    markDivisionChatRead(db, league.id, user.id, now);
+    writeDb(db);
+    return json(res, 200, { ok: true, chat: publicDivisionChat(db, user, league) });
   }
 
   if (p.startsWith("/api/admin")) {

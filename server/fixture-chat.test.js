@@ -41,7 +41,7 @@ check("bye has no chat", chatPhase({ status: "bye", bye: true }) === "gone");
   const adminScope = { adminLeagueIds: [3], released: true };
   check("division admin can post in an open chat", canPostFixtureChat(openFx, { id: 9 }, adminScope));
   check("another division's admin cannot post", !canPostFixtureChat(openFx, { id: 8 }, { adminLeagueIds: [4], released: true }));
-  check("owner cannot post without that division", !canPostFixtureChat(openFx, { id: 5 }, { owner: true, adminLeagueIds: [], released: true }));
+  check("owner can post without that division", canPostFixtureChat(openFx, { id: 5 }, { owner: true, adminLeagueIds: [], released: true }));
   check("head admin cannot post without that division", !canPostFixtureChat(openFx, { id: 6 }, { headAdmin: true, adminLeagueIds: [], released: true }));
   check("a player in the match can still post", canPostFixtureChat(openFx, { id: 1 }, { released: true }));
   check("another player cannot post", !canPostFixtureChat(openFx, { id: 4 }, { released: true }));
@@ -129,10 +129,11 @@ try {
   check("sending a message tells the player their opponent is notified", appJs.includes("Your opponent has been notified") && appJs.includes("NEW MESSAGE"));
   check(
     "icon access covers the two players, division admins, and every chat for owners",
-    appJs.includes("that division's admin can post") &&
-      appJs.includes("Both players are notified when a division admin sends a message") &&
+    appJs.includes("that division's admin, and owners can post") &&
+      appJs.includes("Both players are notified when a division admin or owner sends a message") &&
       appJs.includes("Admins are not notified") &&
-      appJs.includes("Owners and head admins can read every chat")
+      appJs.includes("Owners can read and post in every chat") &&
+      appJs.includes("Head admins can read every chat")
   );
   check("admin desk does not list a match chat history", !appJs.includes("matchChatsPanel") && !appJs.includes(">Match chats<"));
   check("owner fixture rows show the arrange-chat icon", appJs.includes("fixtureChatIcon(f)") && appJs.includes("manage-fixture-main"));
@@ -336,8 +337,8 @@ try {
   check("other division admin cannot read this chat", otherRead.status === 403);
   const headPost = await api(port, `/api/fixtures/${fixtureA}/chat`, { method: "POST", token: head.data.token, body: { body: "Head admins still only read" } });
   check("head admin cannot post", headPost.status === 403);
-  const ownerOtherDivision = await api(port, `/api/fixtures/${fixtureB}/chat`, { method: "POST", token: ownerTok, body: { body: "Owner is not this division's admin" } });
-  check("owner cannot post outside a division they admin", ownerOtherDivision.status === 403);
+  const ownerOtherDivision = await api(port, `/api/fixtures/${fixtureB}/chat`, { method: "POST", token: ownerTok, body: { body: "Owner can post in every fixture chat" } });
+  check("owner can post in a fixture chat outside a division they admin", ownerOtherDivision.status === 200 && ownerOtherDivision.data.chat?.canPost === true);
   const earlyAdmin = await api(port, `/api/fixtures/${fixtureFuture}/chat`, { method: "POST", token: divAdmin.data.token, body: { body: "Too early" } });
   check("division admin cannot post in an unreleased chat", earlyAdmin.status === 403);
   const adminPost = await api(port, `/api/fixtures/${fixtureA}/chat`, { method: "POST", token: divAdmin.data.token, body: { body: "I will pick the time" } });
