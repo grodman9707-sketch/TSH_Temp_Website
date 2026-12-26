@@ -1025,6 +1025,9 @@ window.addEventListener("popstate", () => {
   state.path = location.pathname;
   render();
 });
+window.addEventListener("resize", () => {
+  if (document.querySelector(".desk-jump")) syncDeskJumpOffset();
+});
 document.addEventListener(
   "toggle",
   (e) => {
@@ -1323,8 +1326,8 @@ function renderRuleSection(section) {
     ${subs}
   </section>`;
 }
-function panel(html, extra = "") {
-  return `<div class="glass rounded-xl p-5 ${extra}">${html}</div>`;
+function panel(html, extra = "", id = "") {
+  return `<div class="glass rounded-xl p-5 ${extra}"${id ? ` id="${esc(id)}"` : ""}>${html}</div>`;
 }
 function refreshNewsPreview(form) {
   const ta = form?.querySelector("textarea[name=body]");
@@ -3126,7 +3129,7 @@ function deskBoxOpen(id, fallback = false) {
 }
 function collapsiblePanel({ id, title, body, extra = "", meta = "", startOpen = false }) {
   const open = deskBoxOpen(id, startOpen);
-  return `<details class="glass rounded-xl desk-box ${extra}" data-desk-fold="${esc(id)}"${open ? " open" : ""}>
+  return `<details class="glass rounded-xl desk-box ${extra}" id="${esc(id)}" data-desk-fold="${esc(id)}"${open ? " open" : ""}>
     <summary class="desk-box-summary">
       <span class="desk-box-heading">
         <h2 class="text-lg font-bold">${title}</h2>
@@ -3135,6 +3138,103 @@ function collapsiblePanel({ id, title, body, extra = "", meta = "", startOpen = 
     </summary>
     <div class="desk-box-body">${body}</div>
   </details>`;
+}
+function deskJumpGroups(d, { pending, review }) {
+  const groups = [];
+  if (d.approvals && d.approvals.length) {
+    groups.push({
+      label: "Now",
+      items: [{ id: "pending-approvals", label: "Approvals", count: d.approvals.length }],
+    });
+  }
+  const matches = [
+    { id: "approve-stats", label: "Approve stats", count: review.length },
+    { id: "fixtures", label: "Fixtures" },
+    { id: "fixture-notices", label: "Notices" },
+  ];
+  if (d.isOwner) matches.push({ id: "manage-fixtures", label: "Manage fixtures" });
+  if (d.canOverride) matches.push({ id: "overwrite-stats", label: d.isOwner ? "Overwrite stats" : "Override stats" });
+  groups.push({ label: "Matches", items: matches });
+  const players = [
+    { id: "pending-signups", label: "Reserve", count: pending.length },
+    { id: "league-requests", label: "Requests", count: (d.leagueRequests || []).length },
+    { id: "place-player", label: "Place a player" },
+  ];
+  if (d.isOwner) players.push({ id: "owner-override", label: "Player override" });
+  groups.push({ label: "Players", items: players });
+  const staff = [];
+  if (d.isOwner) staff.push({ id: "owners", label: "Owners" });
+  staff.push({ id: "contact-cards", label: "Contact" });
+  if (d.isOwner) staff.push({ id: "staff-activity", label: "Staff log" });
+  if (d.isOwner) staff.push({ id: "head-admins", label: "Head Admins" });
+  if (d.isOwner || d.isHeadAdmin) staff.push({ id: "division-admins", label: "Division Admins" });
+  groups.push({ label: "Staff", items: staff });
+  const league = [];
+  if (d.isOwner) league.push({ id: "regions", label: "Regions" });
+  league.push({ id: "post-announcement", label: "News" });
+  league.push({ id: "email-notifications", label: "Alerts" });
+  groups.push({ label: "League", items: league });
+  return groups;
+}
+function deskJumpNav(d, counts) {
+  const groups = deskJumpGroups(d, counts);
+  return `<nav class="desk-jump glass" aria-label="Admin desk sections">
+    <p class="desk-jump-kicker">Jump to a desk tool</p>
+    <p class="desk-jump-hint">Swipe sideways for more tools</p>
+    <div class="desk-jump-groups">
+      ${groups
+        .map(
+          (group) => `<div class="desk-jump-group">
+            <span class="desk-jump-label">${esc(group.label)}</span>
+            <div class="desk-jump-links">
+              ${group.items
+                .map((item) => {
+                  const count = Number(item.count) || 0;
+                  return `<a href="#${esc(item.id)}" class="desk-jump-link${count ? " has-count" : ""}" data-desk-jump="${esc(item.id)}">${esc(item.label)}${
+                    count ? `<span class="desk-jump-count">${count}</span>` : ""
+                  }</a>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        )
+        .join("")}
+    </div>
+  </nav>`;
+}
+function syncDeskJumpOffset() {
+  const header = document.querySelector(".site-nav");
+  if (!header) return;
+  document.documentElement.style.setProperty("--site-nav-offset", `${Math.ceil(header.getBoundingClientRect().bottom + 1)}px`);
+}
+function deskScrollOffset() {
+  const header = document.querySelector(".site-nav");
+  const jump = document.querySelector(".desk-jump");
+  const headerH = header ? header.getBoundingClientRect().height : 70;
+  const jumpH = jump ? jump.getBoundingClientRect().height : 0;
+  return headerH + jumpH + 12;
+}
+function revealDeskSection(id) {
+  const key = String(id || "").replace(/^#/, "");
+  if (!key) return false;
+  const el = document.getElementById(key);
+  if (!el) return false;
+  const folds = [];
+  if (el instanceof HTMLDetailsElement) folds.push(el);
+  el.querySelectorAll(":scope > details[data-desk-fold], details.desk-box[data-desk-fold]").forEach((fold) => {
+    if (!folds.includes(fold)) folds.push(fold);
+  });
+  for (const fold of folds) {
+    const foldId = fold.getAttribute("data-desk-fold") || fold.id;
+    if (foldId && foldId !== key && fold.id !== key) continue;
+    if (!fold.open) {
+      fold.open = true;
+      if (foldId) state.deskFolds = { ...(state.deskFolds || {}), [foldId]: true };
+    }
+  }
+  const top = el.getBoundingClientRect().top + window.scrollY - deskScrollOffset();
+  window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  return true;
 }
 function fixtureDeskStatus(f) {
   if (f.status === "played" && f.byeAwarded) return `${f.homeLegs}–${f.awayLegs} bye`;
@@ -3457,8 +3557,12 @@ async function pageAdmin() {
     : "";
   const ownerSection = d.isOwner
     ? `${structurePanel}
-      ${panel(`<h2 class="text-lg font-bold">Head Admins</h2>
-        <p class="mt-1 text-sm text-muted">Head Admins can override a confirmed result entered by another admin. They can also hold a Division Admin post at the same time. Only owners can add or remove Head Admins.</p>
+      ${collapsiblePanel({
+        id: "head-admins",
+        title: "Head Admins",
+        extra: "mt-4",
+        meta: `${(d.headAdmins || []).length} assigned`,
+        body: `<p class="mt-1 text-sm text-muted">Head Admins can override a confirmed result entered by another admin. They can also hold a Division Admin post at the same time. Only owners can add or remove Head Admins.</p>
         <div class="mt-3 space-y-2">${
           (d.headAdmins || []).length
             ? d.headAdmins
@@ -3475,7 +3579,8 @@ async function pageAdmin() {
         <form class="mt-4 grid gap-3 md:grid-cols-2" data-form="HEADADMIN">
           <select name="userId" required><option value="">Registered player</option>${registered.filter((p) => !hasRole(p, "head_admin") && !hasRole(p, "owner")).map((p) => `<option value="${p.id}">${esc(p.name)}${hasRole(p, "admin") ? " · Division Admin" : ""}</option>`).join("")}</select>
           <button class="btn-gold">MAKE HEAD ADMIN</button>
-        </form>`, "mt-4")}
+        </form>`,
+      })}
       ${collapsiblePanel({
         id: "division-admins",
         title: "Division Admins",
@@ -3529,7 +3634,8 @@ async function pageAdmin() {
           `<h2 class="text-lg font-bold">Pending approvals</h2>
         <p class="mt-1 text-sm text-muted">Sensitive removals wait here until the right person approves them.</p>
         <div class="mt-3">${d.approvals.map(approvalCard).join("")}</div>`,
-          "mt-6"
+          "mt-6",
+          "pending-approvals"
         )
       : "";
   const headAdminSection =
@@ -3609,27 +3715,36 @@ async function pageAdmin() {
       <p class="mt-3"><a href="/tournaments" class="text-sm font-bold tracking-widest gold">TOURNAMENTS →</a></p>
       ${state.error ? `<p class="mt-3 text-sm text-red-400">${esc(state.error)}</p>` : ""}
       ${state.notice ? `<p class="mt-3 gold">${esc(state.notice)}</p>` : ""}
+      ${deskJumpNav(d, { pending, review })}
       ${ownersPanel}
       ${panel(`<h2 class="text-lg font-bold">Contact cards</h2>
         <p class="mt-1 text-sm text-muted">Each staff member has one Contact card. Owners who also run a league show Owner and Admin together. Edit the contact email from the Player Hub. The cards appear on About Us.</p>
-        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6")}
+        <a href="/dashboard" class="mt-3 inline-block text-sm font-bold tracking-widest gold">EDIT MY CONTACT CARD →</a>`, ownersPanel ? "mt-4" : "mt-6", "contact-cards")}
       ${announcementPanel}
-      <div class="mt-6 grid gap-4 md:grid-cols-4">
+      <div class="mt-6 grid gap-4 md:grid-cols-4" id="desk-stats">
         ${[
-          [d.stats.activePlayers, "PLAYERS"],
-          [pending.length, "RESERVE PLAYERS"],
-          [review.length, "TO CONFIRM"],
-          [d.fixtures.filter((f) => f.status === "scheduled").length, "OPEN FIXTURES"],
+          [d.stats.activePlayers, "PLAYERS", "place-player"],
+          [pending.length, "RESERVE PLAYERS", "pending-signups"],
+          [review.length, "TO CONFIRM", "approve-stats"],
+          [d.fixtures.filter((f) => f.status === "scheduled").length, "OPEN FIXTURES", "fixtures"],
         ]
-          .map(([v, l]) => panel(`<div class="text-center"><div class="text-3xl font-extrabold gold">${v}</div><div class="mt-1 text-xs tracking-widest text-muted">${l}</div></div>`))
+          .map(
+            ([v, l, jump]) =>
+              `<a href="#${jump}" class="desk-stat-link" data-desk-jump="${jump}">${panel(`<div class="text-center"><div class="text-3xl font-extrabold gold">${v}</div><div class="mt-1 text-xs tracking-widest text-muted">${l}</div></div>`)}</a>`
+          )
           .join("")}
       </div>
       ${d.isOwner ? staffActivityPanel(activity) : ""}
       ${approvalsSection}
       ${ownerSection}
       ${headAdminSection}
-      ${panel(`<h2 class="text-lg font-bold">Approve match stats</h2>
-        <p class="mt-1 text-sm text-muted">Pick a match after both players have agreed the numbers. Screenshots are on the left. Check them, then save. Stats only hit the league table, 180s, and averages after you approve.</p>
+      ${collapsiblePanel({
+        id: "approve-stats",
+        title: "Approve match stats",
+        extra: "mt-6",
+        meta: review.length ? `${review.length} waiting` : "none waiting",
+        startOpen: review.length > 0,
+        body: `<p class="mt-1 text-sm text-muted">Pick a match after both players have agreed the numbers. Screenshots are on the left. Check them, then save. Stats only hit the league table, 180s, and averages after you approve.</p>
         ${statsDesk(review, state.selectedResultId, {
           formKind: "CONFIRM",
           buttonLabel: "APPROVE & SAVE TO TABLE",
@@ -3638,10 +3753,16 @@ async function pageAdmin() {
             <input name="note" maxlength="400" placeholder="Optional note for the players">
             <button class="btn-ghost w-full">DECLINE & REQUEST RESUBMIT</button>
           </form>`,
-        })}`, "mt-6")}
+        })}`,
+      })}
       ${pendingSignupsPanel}
-      ${panel(`<h2 class="text-lg font-bold">League change requests${(d.leagueRequests || []).length ? ` (${d.leagueRequests.length})` : ""}</h2>
-        <p class="mt-1 text-sm text-muted">Players can ask from Player profile to withdraw, or to go on the injured list. Injured list keeps them in the division and opens a vacancy for their fixtures. Every admin and owner is emailed. The player's name and email stay here until an owner or Head Admin confirms or dismisses the request.</p>
+      ${collapsiblePanel({
+        id: "league-requests",
+        title: "League change requests",
+        extra: "mt-6",
+        meta: (d.leagueRequests || []).length ? `${d.leagueRequests.length} waiting` : "none waiting",
+        startOpen: (d.leagueRequests || []).length > 0,
+        body: `<p class="mt-1 text-sm text-muted">Players can ask from Player profile to withdraw, or to go on the injured list. Injured list keeps them in the division and opens a vacancy for their fixtures. Every admin and owner is emailed. The player's name and email stay here until an owner or Head Admin confirms or dismisses the request.</p>
         ${
           (d.leagueRequests || []).length
             ? `<div class="mt-3 space-y-3">${d.leagueRequests
@@ -3687,9 +3808,14 @@ async function pageAdmin() {
                 })
                 .join("")}</div>`
             : `<p class="mt-3 text-muted">None waiting. When a player asks to withdraw or join the injured list, their name and email show up here.</p>`
-        }`, "mt-6")}
-      ${panel(`<h2 class="text-lg font-bold">Place a player</h2>
-        <p class="mt-1 text-sm text-muted">Only players who are not in a division yet appear here, each once, with their 3DA. Place them in the International League. Injured players are the shaded * rows on the division table. The number below is how many spots still need to be filled. If that division has a spot to fill, this player takes over that spot from week 1. They inherit the wins and losses already on it, including a 5–0 that was added when the next week was released, so games played and wins and losses stay level. A bye that has not been awarded yet becomes their match to play. Average, 180s, and checkout do not move with them. The opponent keeps every stat from a match unless they are replaced too.</p>
+        }`,
+      })}
+      ${collapsiblePanel({
+        id: "place-player",
+        title: "Place a player",
+        extra: "mt-4",
+        meta: placeChoices.length ? `${placeChoices.length} waiting` : "none waiting",
+        body: `<p class="mt-1 text-sm text-muted">Only players who are not in a division yet appear here, each once, with their 3DA. Place them in the International League. Injured players are the shaded * rows on the division table. The number below is how many spots still need to be filled. If that division has a spot to fill, this player takes over that spot from week 1. They inherit the wins and losses already on it, including a 5–0 that was added when the next week was released, so games played and wins and losses stay level. A bye that has not been awarded yet becomes their match to play. Average, 180s, and checkout do not move with them. The opponent keeps every stat from a match unless they are replaced too.</p>
         ${
           spotCards.length
             ? `<div class="spot-board">${spotCards
@@ -3712,9 +3838,13 @@ async function pageAdmin() {
           <button class="btn-gold">PLACE</button>
         </form>`
             : `<p class="mt-3 text-sm text-muted">Every registered player is already in a division.</p>`
-        }`, "mt-4")}
-      ${panel(`<h2 class="text-lg font-bold">Fixtures</h2>
-        <p class="mt-1 text-sm text-muted">${
+        }`,
+      })}
+      ${collapsiblePanel({
+        id: "fixtures",
+        title: "Fixtures",
+        extra: "mt-4",
+        body: `<p class="mt-1 text-sm text-muted">${
           (state.fixtureBuilder?.mode || "season") === "individual"
             ? "Create one match between two players already placed in the chosen division. Choose Bye on one side to give a player that week off."
             : "Builds a round-robin so every player in the division meets every other player. Odd numbers get a bye that week. Weeks are seven days apart. Players only see each week from 12:00am GMT on that week's Sunday. Existing pairings for that season are skipped unless you replace unplayed matches."
@@ -3769,21 +3899,29 @@ async function pageAdmin() {
             ${sittingNote}
             <button class="btn-gold md:col-span-2"${mode === "individual" && (!leagueId || divisionPlayers.length < 1) ? " disabled" : ""}>${mode === "individual" ? "ADD FIXTURE" : "GENERATE FIXTURES"}</button>
           </form>`;
-        })()}`, "mt-4")}
-      ${panel(fixtureNoticesDesk(d), "mt-4")}
-      ${panel(`<h2 class="text-lg font-bold">Email notifications</h2>
-        <p class="mt-1 text-sm text-muted">Players can get an email, a text, or a lock-screen alert when they’re first scheduled, when a match falls within the next week, when their opponent messages them in an arrange chat, when they need to confirm submitted stats or resubmit stats that were incorrect, and about 30 minutes before an agreed kickoff (each in their own local time). Email uses the existing mail setup. Texts need a verified phone number. Lock-screen alerts need the player to tap Enable alerts on this phone. On iPhone they add the site to the Home Screen first. Send yourself a test for each channel.</p>
+        })()}`,
+      })}
+      ${panel(fixtureNoticesDesk(d), "mt-4", "fixture-notices")}
+      ${collapsiblePanel({
+        id: "email-notifications",
+        title: "Email notifications",
+        extra: "mt-4",
+        body: `<p class="mt-1 text-sm text-muted">Players can get an email, a text, or a lock-screen alert when they’re first scheduled, when a match falls within the next week, when their opponent messages them in an arrange chat, when they need to confirm submitted stats or resubmit stats that were incorrect, and about 30 minutes before an agreed kickoff (each in their own local time). Email uses the existing mail setup. Texts need a verified phone number. Lock-screen alerts need the player to tap Enable alerts on this phone. On iPhone they add the site to the Home Screen first. Send yourself a test for each channel.</p>
         <div class="mt-3 flex flex-wrap gap-2">
           <form data-form="TESTEMAIL"><button class="btn-gold">SEND ME A TEST EMAIL</button></form>
           <form data-form="TESTSMS"><button class="btn-gold">SEND ME A TEST TEXT</button></form>
           <form data-form="TESTPUSH"><button class="btn-gold">SEND A TEST ALERT TO THIS PHONE</button></form>
-        </div>`, "mt-4")}
+        </div>`,
+      })}
       ${
         d.canOverride
           ? `${
               d.isOwner
-                ? panel(`<h2 class="text-lg font-bold">Owner override</h2>
-        <p class="mt-1 text-sm text-muted">Only owners can add, move, or delete players here. Head Admins can override match stats below. This updates the live league immediately — no screenshot and no GitHub PR.</p>
+                ? collapsiblePanel({
+                    id: "owner-override",
+                    title: "Owner override",
+                    extra: "mt-4",
+                    body: `<p class="mt-1 text-sm text-muted">Only owners can add, move, or delete players here. Head Admins can override match stats below. This updates the live league immediately — no screenshot and no GitHub PR.</p>
         <h3 class="mt-5 text-sm font-bold tracking-widest gold">ADD PLAYER</h3>
         <form class="mt-3 grid gap-3 md:grid-cols-2" data-form="ADDPLAYER">
           <input name="name" placeholder="Name" required>
@@ -3827,11 +3965,12 @@ async function pageAdmin() {
         <form class="mt-3 grid gap-3 md:grid-cols-2" data-form="DELETEPLAYER">
           <select name="userId" required><option value="">Player</option>${everyone.filter((p) => !hasRole(p, "owner")).map(playerOption).join("")}</select>
           <button class="btn-ghost">DELETE</button>
-        </form>`, "mt-4")
+        </form>`,
+                  })
                 : ""
             }
-      ${d.isOwner ? panel(manageFixturesDesk(d, allLeagueOptions), "mt-4") : ""}
-        ${panel(overwriteStatsDesk(d), "mt-4")}`
+      ${d.isOwner ? panel(manageFixturesDesk(d, allLeagueOptions), "mt-4", "manage-fixtures") : ""}
+        ${panel(overwriteStatsDesk(d), "mt-4", "overwrite-stats")}`
           : ""
       }
     </div>`,
@@ -5143,10 +5282,16 @@ async function render() {
     }
     const hash = location.hash.slice(1) || (location.pathname === "/contact" ? "contact" : "");
     if (hash) {
-      const el = document.getElementById(hash);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!revealDeskSection(hash)) {
+        const el = document.getElementById(hash);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
-    if (route[0] === "admin") queueAdminScan();
+    if (route[0] === "admin") {
+      syncDeskJumpOffset();
+      requestAnimationFrame(() => syncDeskJumpOffset());
+      queueAdminScan();
+    }
     document.querySelectorAll(".match-chat-log").forEach((el) => {
       el.scrollTop = el.scrollHeight;
     });
@@ -5474,8 +5619,10 @@ document.addEventListener("click", async (e) => {
     if (next.pathname === location.pathname && next.hash) {
       e.preventDefault();
       state.menu = false;
-      const target = document.getElementById(next.hash.slice(1));
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!revealDeskSection(next.hash.slice(1))) {
+        const target = document.getElementById(next.hash.slice(1));
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
       history.replaceState({}, "", next.pathname + next.search + next.hash);
       return;
     }
