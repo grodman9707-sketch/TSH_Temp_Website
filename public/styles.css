@@ -522,6 +522,15 @@ video, canvas, svg {
   background: #101522;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
+@media (max-width: 979px) {
+  .chat-menu {
+    position: fixed;
+    top: calc(var(--site-nav-offset, 4.6rem) + 0.35rem);
+    right: 0.75rem;
+    left: 0.75rem;
+    width: auto;
+  }
+}
 .chat-menu-row {
   display: flex;
   align-items: center;
@@ -2123,8 +2132,10 @@ input, select, textarea {
   padding-bottom: 0.75rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.division-chat-back {
+.division-chat-back,
+.division-chat-top .btn-ghost {
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .division-chat-title {
   margin: 0.15rem 0 0;
