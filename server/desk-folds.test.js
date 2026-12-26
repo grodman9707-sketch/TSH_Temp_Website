@@ -32,7 +32,7 @@ check("Approve match stats still uses the waiting-list picker", appJs.includes("
 check("Head Admin override title is still used", appJs.includes("Override another admin"));
 const manageAt = appJs.indexOf("panel(manageFixturesDesk(d, allLeagueOptions)");
 const overwriteAt = appJs.lastIndexOf("panel(overwriteStatsDesk(d)");
-const overrideAt = appJs.indexOf('class="text-lg font-bold">Owner override');
+const overrideAt = appJs.indexOf('id: "owner-override"');
 check("Manage fixtures sits directly above Overwrite match stats", overrideAt !== -1 && manageAt > overrideAt && manageAt < overwriteAt);
 
 if (failures) {

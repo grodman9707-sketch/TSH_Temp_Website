@@ -46,7 +46,7 @@ check(
 );
 
 const appJs = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
-const placeStart = appJs.indexOf('<h2 class="text-lg font-bold">Place a player</h2>');
+const placeStart = appJs.indexOf('id: "place-player"');
 const placeForm = appJs.slice(placeStart, appJs.indexOf('data-form="FIXTURES"', placeStart));
 check("place form lists the unplaced choices", placeForm.includes("placeChoices.map(placePlayerOption)"));
 check("place form does not list every account", !placeForm.includes("everyone.map(playerOption)"));

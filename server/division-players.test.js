@@ -261,7 +261,7 @@ try {
       css.includes(".player-card-flip.is-flipped .player-card-inner")
   );
   check("the dashboard profile form can save card details", appJs.includes('name="country"') && appJs.includes('name="dartsUsed"') && appJs.includes('name="favoritePlayer"') && appJs.includes('name="favoriteQuote"'));
-  check("cache bust covers the players tab", html.includes("app.js?v=106") && html.includes("styles.css?v=106"));
+  check("cache bust covers the players tab", html.includes("app.js?v=107") && html.includes("styles.css?v=107"));
 } finally {
   child.kill("SIGTERM");
 }
