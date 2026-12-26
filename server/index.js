@@ -59,6 +59,15 @@ import {
   markDivisionChatRead,
   cleanChatBody as cleanDivisionChatBody,
 } from "./divisionChat.js";
+import {
+  MAIN_CHAT_MAX_MESSAGES,
+  canAccessMainChat,
+  canPostMainChat,
+  messagesForMainChat,
+  unreadForMainChat,
+  markMainChatRead,
+  cleanChatBody as cleanMainChatBody,
+} from "./mainChat.js";
 import { wallStringToUtc, isValidTimeZone, defaultTimezoneForRegional } from "./timezones.js";
 import { EXTRACT_STAT_FIELDS, hasNumericExtracted, overlayExtractedStats } from "../public/ocrParse.js";
 import { airtableConfigured, backupOverview, loadPostgresSnapshot, postgresConfigured, runOffsiteSync, scheduleOffsiteSync } from "./offsite.js";
@@ -311,6 +320,8 @@ function readDb() {
   if (!Array.isArray(db.matchChatReads)) db.matchChatReads = [];
   if (!Array.isArray(db.divisionChats)) db.divisionChats = [];
   if (!Array.isArray(db.divisionChatReads)) db.divisionChatReads = [];
+  if (!Array.isArray(db.mainChatMessages)) db.mainChatMessages = [];
+  if (!Array.isArray(db.mainChatReads)) db.mainChatReads = [];
   if (!Array.isArray(db.tournaments)) db.tournaments = [];
   return db;
 }
@@ -377,6 +388,7 @@ function publicUser(u, db) {
     },
     timezone: u.timezone || "",
     hasPendingApplication: db ? userHasPendingApplication(db, u.id) : false,
+    signedUpForLeague: db ? userSignedUpForLeague(db, u) : false,
     fullyPlaced: db ? isFullyPlaced(db, u) : false,
     leagues: db ? userLeagueSummaries(db, u) : [],
     injuredLeagueIds: injuredLeagueIds(u),
@@ -413,6 +425,17 @@ function identityConflict(db, { email, username, dartcounterName } = {}, exclude
 }
 function userHasPendingApplication(db, userId) {
   return (db.applications || []).some((a) => Number(a.userId) === Number(userId) && a.status === "pending");
+}
+function userHasLeagueSignup(db, userId) {
+  return (db.applications || []).some(
+    (a) => Number(a.userId) === Number(userId) && (a.status === "pending" || a.status === "placed")
+  );
+}
+function userSignedUpForLeague(db, user) {
+  if (!user) return false;
+  if (isOwner(user) || isHeadAdmin(user) || isDivisionAdmin(user)) return true;
+  if (userLeagueIds(user).length) return true;
+  return userHasLeagueSignup(db, user.id);
 }
 function publicApproval(a, db) {
   const target = db.users.find((u) => u.id === a.targetUserId);
@@ -2013,6 +2036,14 @@ function migrate(db) {
     db.tournaments = [];
     changed = true;
   }
+  if (!Array.isArray(db.mainChatMessages)) {
+    db.mainChatMessages = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.mainChatReads)) {
+    db.mainChatReads = [];
+    changed = true;
+  }
   if (!Array.isArray(db.vacantSlots)) {
     db.vacantSlots = [];
     changed = true;
@@ -2740,6 +2771,48 @@ function divisionChatResponse(db, user, leagueId) {
   return { league };
 }
 
+function mainChatScope(user, db) {
+  return {
+    owner: isOwner(user),
+    headAdmin: isHeadAdmin(user),
+    leagueIds: userLeagueIds(user),
+    adminLeagueIds: adminLeagueIds(user),
+    signedUp: db ? userSignedUpForLeague(db, user) : false,
+  };
+}
+function publicMainChat(db, user, { markRead = false } = {}) {
+  const unread = unreadForMainChat(db, user.id);
+  const unreadIds = new Set(unread.map((message) => Number(message.id)));
+  const messages = messagesForMainChat(db).map((message) => ({
+    id: message.id,
+    userId: message.userId,
+    name: chatPlayerName(db, message.userId),
+    body: message.body,
+    createdAt: message.createdAt,
+    mine: Number(message.userId) === Number(user.id),
+    unread: unreadIds.has(Number(message.id)),
+  }));
+  if (markRead) markMainChatRead(db, user.id);
+  const scope = mainChatScope(user, db);
+  return {
+    canPost: canPostMainChat(user, scope),
+    unread: unread.length,
+    messages,
+  };
+}
+function mainChatSummary(db, user) {
+  const pending = unreadForMainChat(db, user.id);
+  const messages = messagesForMainChat(db);
+  const latest = messages[messages.length - 1] || null;
+  return {
+    canPost: canPostMainChat(user, mainChatScope(user, db)),
+    unread: pending.length,
+    lastMessage: latest
+      ? { body: latest.body, createdAt: latest.createdAt, name: chatPlayerName(db, latest.userId) }
+      : null,
+  };
+}
+
 function pickExtractedStats(body) {
   const out = {};
   for (const key of EXTRACT_STAT_FIELDS) {
@@ -3399,7 +3472,7 @@ async function handleApi(req, res, url) {
   }
 
   if (!user && p.startsWith("/api/") && p !== "/api/players" && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
-    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/division-chats", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
+    if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/division-chats", "/api/main-chat", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
       return json(res, 401, { ok: false, error: "Login required" });
     }
   }
@@ -4210,6 +4283,41 @@ async function handleApi(req, res, url) {
     markDivisionChatRead(db, league.id, user.id, now);
     writeDb(db);
     return json(res, 200, { ok: true, chat: publicDivisionChat(db, user, league) });
+  }
+
+  if (p === "/api/main-chat" && (method === "GET" || method === "POST")) {
+    if (!user) return json(res, 401, { ok: false, error: "Login required" });
+    if (!canAccessMainChat(user, mainChatScope(user, db))) {
+      return json(res, 403, { ok: false, error: "You can't view Main chat" });
+    }
+    if (method === "GET") {
+      if (url.searchParams.get("summary") === "1") {
+        return json(res, 200, { ok: true, chat: mainChatSummary(db, user) });
+      }
+      const beforeRead = (db.mainChatReads || []).find((stamp) => Number(stamp.userId) === Number(user.id))?.readAt;
+      const chat = publicMainChat(db, user, { markRead: true });
+      const afterRead = (db.mainChatReads || []).find((stamp) => Number(stamp.userId) === Number(user.id))?.readAt;
+      if (beforeRead !== afterRead) writeDb(db);
+      return json(res, 200, { ok: true, chat });
+    }
+    if (!canPostMainChat(user, mainChatScope(user, db))) {
+      return json(res, 403, { ok: false, error: "Only people signed up for the league, division admins, head admins, or owners can send a message" });
+    }
+    const cleaned = cleanMainChatBody(body.body ?? body.text);
+    if (cleaned.error) return json(res, 400, { ok: false, error: cleaned.error });
+    if (messagesForMainChat(db).length >= MAIN_CHAT_MAX_MESSAGES) {
+      return json(res, 400, { ok: false, error: "This chat is full" });
+    }
+    const now = new Date();
+    db.mainChatMessages.push({
+      id: nextId(db.mainChatMessages),
+      userId: user.id,
+      body: cleaned.text,
+      createdAt: now.toISOString(),
+    });
+    markMainChatRead(db, user.id, now);
+    writeDb(db);
+    return json(res, 200, { ok: true, chat: publicMainChat(db, user) });
   }
 
   if (p.startsWith("/api/admin")) {

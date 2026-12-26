@@ -969,6 +969,101 @@ async function pageDivisionChat(id) {
     { chatPage: true }
   );
 }
+function canOpenMainChat(user = state.user) {
+  if (!user) return false;
+  if (user.signedUpForLeague) return true;
+  if (isOwner(user) || isHeadAdmin(user)) return true;
+  if (myAdminLeagueIdsFor(user).length) return true;
+  if (user.hasPendingApplication) return true;
+  return userLeagueIds(user).length > 0;
+}
+function myAdminLeagueIdsFor(user) {
+  const ids = Array.isArray(user?.adminLeagueIds) ? user.adminLeagueIds.map(Number) : [];
+  if (user?.adminLeagueId) ids.push(Number(user.adminLeagueId));
+  return [...new Set(ids.filter(Boolean))];
+}
+function mainChatHref() {
+  return "/main-chat";
+}
+function currentMainChatOpen() {
+  const route = matchRoute(`${state.path || location.pathname}${location.search}`);
+  return route[0] === "mainchat";
+}
+function mainChatButton(label = "MAIN CHAT") {
+  if (!canOpenMainChat()) return "";
+  const count = Number(state.mainChatUnread || 0);
+  return `<a href="${mainChatHref()}" class="${count ? "btn-gold" : "btn-ghost"}" data-main-chat-link="1">${esc(label)}${count ? ` · ${count > 9 ? "9+" : count}` : ""}</a>`;
+}
+function mainChatPanel() {
+  if (!canOpenMainChat()) return "";
+  return panel(
+    `<div class="text-xs font-bold tracking-widest gold">MAIN CHAT</div>
+      <p class="mt-1 text-sm text-muted">Everyone signed up for the league can read and post, including pending reserve players.</p>
+      <div class="mt-3 flex flex-wrap gap-2">${mainChatButton()}</div>`,
+    "mt-6"
+  );
+}
+function mainChatMessages(chat) {
+  const messages = chat?.messages || [];
+  if (!messages.length) {
+    return `<p class="match-chat-empty">${chat?.canPost ? "No messages yet. Say hello to the league." : "No messages yet."}</p>`;
+  }
+  return messages
+    .map(
+      (m) => `<div class="division-chat-msg ${m.mine ? "mine" : "theirs"}${m.unread ? " unread" : ""}">
+        <div class="match-chat-meta">${esc(m.name)}${m.unread ? ` <span class="match-chat-new">New</span>` : ""} · ${esc(fmtInstant(m.createdAt) || "")}</div>
+        <div class="match-chat-body">${esc(m.body)}</div>
+      </div>`
+    )
+    .join("");
+}
+async function pageMainChat() {
+  let chat = null;
+  let error = "";
+  try {
+    const data = await api("/api/main-chat");
+    chat = data.chat;
+    state.mainChat = chat;
+    state.mainChatError = "";
+    state.mainChatUnread = 0;
+  } catch (err) {
+    error = err.message || "Could not open Main chat";
+    state.mainChat = null;
+    state.mainChatError = error;
+  }
+  const backHref = isStaff() ? "/admin" : "/dashboard";
+  const draft = state.mainChatDraft || "";
+  const composer = chat?.canPost
+    ? `<form class="division-chat-composer" data-form="MAINCHAT">
+        <textarea name="body" maxlength="500" rows="1" required placeholder="Message the league">${esc(draft)}</textarea>
+        <button class="btn-gold" type="submit">SEND</button>
+      </form>`
+    : "";
+  return layout(
+    `<div class="division-chat-page" data-main-chat-page="1">
+      <header class="division-chat-top">
+        <a href="${backHref}" class="btn-ghost division-chat-back">BACK</a>
+        <div class="min-w-0">
+          <div class="text-xs font-bold tracking-widest gold">MAIN CHAT</div>
+          <h1 class="division-chat-title">TSH Darts League</h1>
+          <p class="division-chat-who">Everyone signed up for the league can read and post, including pending reserve players.</p>
+        </div>
+      </header>
+      ${state.mainChatNotice ? `<p class="division-chat-notice gold">${esc(state.mainChatNotice)}</p>` : ""}
+      <div class="division-chat-log" aria-live="polite">
+        ${
+          error
+            ? `<p class="division-chat-status text-red-400">${esc(error)}</p>`
+            : chat
+              ? mainChatMessages(chat)
+              : `<p class="division-chat-status text-muted">Opening chat…</p>`
+        }
+      </div>
+      ${composer}
+    </div>`,
+    { chatPage: true }
+  );
+}
 function weeklyReleaseNote(payload, { empty = false, emptyFallback = "No fixtures yet." } = {}) {
   if (!payload?.nextFixtureReleaseAt) {
     return empty ? `<p class="text-sm text-muted">${emptyFallback}</p>` : "";
@@ -1072,6 +1167,7 @@ function go(path, notice = "") {
   state.error = "";
   state.notice = notice || "";
   state.divisionChatNotice = "";
+  state.mainChatNotice = "";
   honorHashScroll = true;
   render();
 }
@@ -2607,6 +2703,7 @@ async function pageDashboard() {
       ${state.notice ? `<p class="mt-4 text-sm gold">${esc(state.notice)}</p>` : ""}
       ${statsAlertBanner()}
       ${chatNoticeBanner()}
+      ${mainChatPanel()}
       ${divisionChatPanel()}
       ${fixtureNoticeAlerts(d.fixtures, next?.id)}
       ${
@@ -3813,6 +3910,7 @@ async function pageAdmin() {
       ${state.notice ? `<p class="mt-3 gold">${esc(state.notice)}</p>` : ""}
       ${approvalsSection}
       ${deskTabs(d, { pending, review })}
+      ${mainChatPanel()}
       ${divisionChatPanel()}
       ${deskTabPanel(
         "matches",
@@ -5017,6 +5115,7 @@ function matchRoute(path) {
   if (q === "/admin") return ["admin"];
   m = q.match(/^\/division-chats\/(\d+)$/);
   if (m) return ["divisionchat", m[1]];
+  if (q === "/main-chat") return ["mainchat"];
   m = q.match(/^\/player\/(\d+)$/);
   if (m) return ["player", m[1]];
   return ["home"];
@@ -5269,6 +5368,7 @@ async function loadChatNotices() {
     state.chatUnread = [];
     state.divisionChatUnread = [];
     state.divisionChats = [];
+    state.mainChatUnread = 0;
     return;
   }
   try {
@@ -5291,6 +5391,16 @@ async function loadChatNotices() {
   } catch {
     state.divisionChats = state.divisionChats || [];
     state.divisionChatUnread = state.divisionChatUnread || [];
+  }
+  try {
+    if (canOpenMainChat()) {
+      const listed = await api("/api/main-chat?summary=1");
+      state.mainChatUnread = Number(listed.chat?.unread || 0);
+    } else {
+      state.mainChatUnread = 0;
+    }
+  } catch {
+    state.mainChatUnread = state.mainChatUnread || 0;
   }
 }
 function startChatWatch() {
@@ -5329,6 +5439,28 @@ async function refreshChatNotices(gen) {
         }
       } catch {
         /* keep the open chat as it is */
+      }
+    }
+    const openMainChat = currentMainChatOpen();
+    if (openMainChat) {
+      try {
+        const chatData = await api("/api/main-chat");
+        if (gen !== chatPollGen) return;
+        const prev = JSON.stringify({
+          messages: state.mainChat?.messages || [],
+          canPost: Boolean(state.mainChat?.canPost),
+        });
+        const incoming = JSON.stringify({
+          messages: chatData.chat?.messages || [],
+          canPost: Boolean(chatData.chat?.canPost),
+        });
+        if (prev !== incoming) {
+          state.mainChat = chatData.chat;
+          state.mainChatError = "";
+          popupChanged = true;
+        }
+      } catch {
+        /* keep the open Main chat as it is */
       }
     }
     const openDivisionId = currentDivisionChatId();
@@ -5388,11 +5520,25 @@ async function refreshChatNotices(gen) {
       JSON.stringify(nextDivisionUnread) !== JSON.stringify(state.divisionChatUnread || []) ||
       JSON.stringify(nextDivisionChats.map((chat) => `${chat.leagueId}:${chat.unread}`)) !==
         JSON.stringify((state.divisionChats || []).map((chat) => `${chat.leagueId}:${chat.unread}`));
-    if (!popupChanged && !alertsChanged && !divisionChanged && chatNoticeKey(visible) === chatNoticeKey(state.chatUnread)) return;
+    let nextMainUnread = state.mainChatUnread || 0;
+    try {
+      if (canOpenMainChat()) {
+        const listed = await api("/api/main-chat?summary=1");
+        if (gen !== chatPollGen) return;
+        nextMainUnread = openMainChat ? 0 : Number(listed.chat?.unread || 0);
+      } else {
+        nextMainUnread = 0;
+      }
+    } catch {
+      nextMainUnread = state.mainChatUnread || 0;
+    }
+    const mainChanged = Number(nextMainUnread) !== Number(state.mainChatUnread || 0);
+    if (!popupChanged && !alertsChanged && !divisionChanged && !mainChanged && chatNoticeKey(visible) === chatNoticeKey(state.chatUnread)) return;
     state.chatUnread = visible;
     state.statsAlerts = nextAlerts;
     state.divisionChatUnread = nextDivisionUnread;
     state.divisionChats = nextDivisionChats;
+    state.mainChatUnread = nextMainUnread;
     render();
   } catch {
     /* leave the current notices in place */
@@ -5415,7 +5561,7 @@ async function render() {
       go("/sign-up");
       return;
     }
-    if (["dashboard", "matches", "admin", "dartcounter", "divisionchat"].includes(route[0]) && !state.user) {
+    if (["dashboard", "matches", "admin", "dartcounter", "divisionchat", "mainchat"].includes(route[0]) && !state.user) {
       go("/sign-in");
       return;
     }
@@ -5455,6 +5601,7 @@ async function render() {
       tournament: () => pageTournament(route[1]),
       admin: pageAdmin,
       divisionchat: () => pageDivisionChat(route[1]),
+      mainchat: pageMainChat,
     };
     const routeKey = currentRouteKey();
     const inplace = Boolean(lastPaintedRoute) && lastPaintedRoute === routeKey && !honorHashScroll;
@@ -5487,7 +5634,7 @@ async function render() {
       el.scrollTop = el.scrollHeight;
     });
     const divisionComposer = document.querySelector('.division-chat-composer textarea[name="body"]');
-    if (divisionComposer && state.divisionChatNotice) {
+    if (divisionComposer && (state.divisionChatNotice || state.mainChatNotice)) {
       divisionComposer.focus({ preventScroll: true });
     }
     document.querySelectorAll('form[data-form="POSTTOURNAMENT"]').forEach(syncTournamentForm);
@@ -5906,6 +6053,10 @@ document.addEventListener("input", (e) => {
   if (divisionChatForm && e.target.name === "body") {
     state.divisionChatDrafts = { ...(state.divisionChatDrafts || {}), [divisionChatForm.dataset.id]: e.target.value };
   }
+  const mainChatForm = e.target.closest("form[data-form=MAINCHAT]");
+  if (mainChatForm && e.target.name === "body") {
+    state.mainChatDraft = e.target.value;
+  }
 });
 
 document.addEventListener("change", async (e) => {
@@ -6121,6 +6272,16 @@ document.addEventListener("submit", async (e) => {
       state.divisionChatError = "";
       state.divisionChatNotice = "Message sent.";
       state.divisionChatUnread = (state.divisionChatUnread || []).filter((item) => Number(item.leagueId) !== Number(form.dataset.id));
+      render();
+    } else if (kind === "MAINCHAT") {
+      const text = String(fd.body || "").trim();
+      if (!text) throw new Error("Write a message first");
+      const data = await api("/api/main-chat", { method: "POST", body: JSON.stringify({ body: text }) });
+      state.mainChatDraft = "";
+      state.mainChat = data.chat;
+      state.mainChatError = "";
+      state.mainChatNotice = "Message sent.";
+      state.mainChatUnread = 0;
       render();
     } else if (kind === "PROPOSE") {
       await api(`/api/fixtures/${form.dataset.id}/propose`, { method: "POST", body: JSON.stringify({ ...fd, tz: BROWSER_TZ }) });
