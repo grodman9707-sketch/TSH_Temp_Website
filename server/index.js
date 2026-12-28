@@ -2392,6 +2392,7 @@ function publicLeagueHighlights(db) {
     return {
       name: divisionName(league),
       href: `/regionals/${regional?.slug || "international"}/leagues/${league.id}`,
+      comingSoon: Boolean(regional?.comingSoon),
       standings: standingsForLeague(db, league.id),
       fixtures: playerVisibleFixtures(db, (db.fixtures || []).filter((fixture) => fixture.leagueId === league.id)),
     };

@@ -125,20 +125,23 @@ function placeWord(rank) {
   return "";
 }
 
+function recordOf(row) {
+  const won = num(row.won);
+  const lost = row.lost != null ? num(row.lost) : Math.max(0, num(row.played) - won);
+  return `${won}–${lost}`;
+}
+
 function divisionHeadline({ divisionName, leaders, weekPlayed, rows }) {
   const name = clean(divisionName) || "This division";
   if (!weekPlayed.length) return `${name} is still waiting on a result`;
-  const wash = weekPlayed.find((match) => match.whitewash);
-  const finish = finishOfWeek(weekPlayed);
-  if (leaders.length > 1) return `${name} still has a shared lead`;
-  if (finish && !finish.won && finish.match.decider) {
-    return `${spoken(finish.name, [finish.match.winner, finish.match.loser])} lost the match and kept the finish`;
+  if (leaders.length > 1) return `${name}: nobody has taken first place yet`;
+  const leader = leaders[0];
+  const chaser = rows.find((row) => leader && clean(row.name) !== clean(leader.name) && num(row.played) > 0);
+  const gap = leader && chaser ? num(leader.points) - num(chaser.points) : null;
+  if (leader && chaser && gap != null && gap > 0 && gap <= 4) {
+    return `${name}: ${clean(leader.name)} is top, and ${clean(chaser.name)} is close`;
   }
-  if (wash && leaders[0] && wash.winner === clean(leaders[0].name)) {
-    return `${clean(leaders[0].name)} is making ${name} look straightforward`;
-  }
-  if (wash) return `${wash.winner} did not leave a spare leg`;
-  if (leaders[0]) return `${clean(leaders[0].name)} is setting the pace in ${name}`;
+  if (leader) return `${name}: ${clean(leader.name)} is setting the pace`;
   return `${name} after the latest published results`;
 }
 
@@ -170,21 +173,19 @@ export function divisionReview({ divisionName, standings, fixtures }) {
   const when = resultsAreCurrent ? "This week" : `In week ${resultsWeek}`;
 
   const paragraphs = [];
-  paragraphs.push(leaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows }));
+  paragraphs.push(...leaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names, rows }));
 
   const featured = new Set();
   for (const match of weekPlayed) {
     if ([...leaderNames].some((name) => match.involves(name))) featured.add(match);
   }
   const rest = weekPlayed.filter((match) => !featured.has(match));
-  const middleBits = [];
   if (weekPlayed.length > 1) {
     const word = wordNum(weekPlayed.length);
-    middleBits.push(`${word.charAt(0).toUpperCase()}${word.slice(1)} matches landed. Here's the rest of the card.`);
+    paragraphs.push(`${word.charAt(0).toUpperCase()}${word.slice(1)} matches landed.`);
   }
   const middle = otherMatchesParagraph(rest);
-  if (middle) middleBits.push(middle);
-  if (middleBits.length) paragraphs.push(middleBits.join(" "));
+  if (middle) paragraphs.push(middle);
 
   const ahead = forwardParagraph({
     forward,
@@ -203,7 +204,7 @@ export function divisionReview({ divisionName, standings, fixtures }) {
   return { title: divisionHeadline({ divisionName, leaders, weekPlayed, rows }), paragraphs };
 }
 
-function chaseLine(rows, leaders) {
+function chaseParagraph(rows, leaders) {
   if (!rows?.length || !leaders?.length) return "";
   if (leaders.length > 1) return "";
   const leader = leaders[0];
@@ -211,49 +212,52 @@ function chaseLine(rows, leaders) {
   if (!chaser) return "";
   const gap = num(leader.points) - num(chaser.points);
   if (gap <= 0) return "";
-  if (gap === 1) return ` ${clean(chaser.name)} is a single point back. One good night flips the table.`;
-  if (gap <= 4) return ` ${clean(chaser.name)} is ${gap} points back. That is close enough to matter.`;
-  return ` ${clean(chaser.name)} is ${gap} points back. The gap is real, and it is not a cushion.`;
+  if (gap === 1) return `${clean(chaser.name)} is ${recordOf(chaser)}, a single point back. One good night flips the table.`;
+  if (gap <= 4) return `${clean(chaser.name)} is ${recordOf(chaser)}, ${gap} points back. That is close enough to matter.`;
+  return `${clean(chaser.name)} is ${recordOf(chaser)}, ${gap} points back. The gap is real, and it is not a cushion.`;
 }
 
-function leaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows }) {
-  if (leaders.length > 1) return jointLeaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows });
+function leaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names, rows }) {
+  if (leaders.length > 1) return jointLeaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names, rows });
   const leader = leaders[0];
   const leaderName = clean(leader.name);
-  let text = `${leaderName} is top after ${recordPhrase(leader)}. The rest of the division can see that from the table.`;
+  const lines = [`At ${recordOf(leader)}, ${leaderName} is top after ${recordPhrase(leader)}.`];
   const match = weekPlayed.find((item) => item.involves(leaderName));
-  if (match) {
-    text += ` ${singleResultSentence(match, leaderName, when, names, weekPlayed)}`;
-    return `${text}${chaseLine(rows, leaders)}`;
+  if (match) lines.push(singleResultSentence(match, leaderName, when, names, weekPlayed));
+  else {
+    const waiting = weekWaiting.find((fixture) => clean(fixture.homeName) === leaderName || clean(fixture.awayName) === leaderName);
+    if (waiting) {
+      const opponent = clean(waiting.homeName) === leaderName ? clean(waiting.awayName) : clean(waiting.homeName);
+      lines.push(`${spoken(leaderName, names)} against ${opponent} has not landed yet, so the lead is not finished.`);
+    } else if (!weekPlayed.length) lines.push("The lead is waiting on a published result.");
   }
-  const waiting = weekWaiting.find((fixture) => clean(fixture.homeName) === leaderName || clean(fixture.awayName) === leaderName);
-  if (waiting) {
-    const opponent = clean(waiting.homeName) === leaderName ? clean(waiting.awayName) : clean(waiting.homeName);
-    text += ` ${spoken(leaderName, names)} against ${opponent} has not landed yet, so the lead is not finished.`;
-    return `${text}${chaseLine(rows, leaders)}`;
-  }
-  if (!weekPlayed.length) text += " The lead is waiting on a published result.";
-  return `${text}${chaseLine(rows, leaders)}`;
+  const chase = chaseParagraph(rows, leaders);
+  if (chase) lines.push(chase);
+  return lines;
 }
 
-function jointLeaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows }) {
+function jointLeaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names }) {
   const leaderNames = leaders.map((row) => clean(row.name));
   const unbeaten = leaders.every((row) => num(row.won) === num(row.played) && num(row.played) > 0);
   const unbeatenWord = leaders.length === 2 ? "both unbeaten" : "all unbeaten";
-  let text = `${nameList(leaderNames)} are joint top${unbeaten ? `, ${unbeatenWord}` : ""}. Neither has blinked. The next win takes that lead outright.`;
+  const lines = [
+    `${nameList(leaderNames)} are joint top${unbeaten ? `, ${unbeatenWord}` : ""}.`,
+    `${leaders.map((row) => `${clean(row.name)} is ${recordOf(row)}`).join(". ")}.`,
+    "Nobody has separated them. The next win takes that lead outright.",
+  ];
   const bits = [];
   for (const row of leaders) {
     const match = weekPlayed.find((item) => item.involves(row.name));
     if (!match) continue;
     bits.push(jointResultBit(match, clean(row.name), names, weekPlayed));
   }
-  if (bits.length) text += ` ${when} ${bits.join(" ")}`;
+  if (bits.length) lines.push(`${when} ${bits.join(" ")}`);
   const waiting = weekWaiting.filter((fixture) => leaderNames.includes(clean(fixture.homeName)) || leaderNames.includes(clean(fixture.awayName)));
   if (waiting.length) {
     const fixture = waiting[0];
-    text += ` ${clean(fixture.homeName)} against ${clean(fixture.awayName)} has not landed yet, so the joint lead is not finished.`;
+    lines.push(`${clean(fixture.homeName)} against ${clean(fixture.awayName)} has not landed yet, so the joint lead is not finished.`);
   }
-  return `${text}${chaseLine(rows, leaders)}`;
+  return lines;
 }
 
 function jointResultBit(match, name, names, weekPlayed) {

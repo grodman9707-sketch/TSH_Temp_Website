@@ -2153,12 +2153,16 @@ function homePodium(payload) {
 function homeHighlights(highlights) {
   if (!highlights?.paragraphs?.length) return "";
   const body = highlights.paragraphs
-    .map(
-      (parts) =>
-        `<p>${parts
-          .map((part) => (part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text)))
-          .join("")}</p>`
-    )
+    .map((parts) => {
+      if (parts.length === 1 && parts[0].heading) {
+        const part = parts[0];
+        const label = part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text);
+        return `<div class="pt-2 text-xs font-bold tracking-widest gold">${label}</div>`;
+      }
+      return `<p>${parts
+        .map((part) => (part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text)))
+        .join("")}</p>`;
+    })
     .join("");
   return `<section class="bg-background px-4 pt-10 sm:px-6">
     <div class="mx-auto max-w-3xl">
