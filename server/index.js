@@ -29,6 +29,7 @@ import { divisionReview } from "./divisionReview.js";
 import { standingsForLeague } from "./standings.js";
 import { injuredLeagueIds, isInjuredIn } from "./injury.js";
 import { leagueHighlights } from "./leagueHighlights.js";
+import { standingsTicker } from "./standingsTicker.js";
 import { fixturePublishMeta, fixtureReleaseAt, isFixtureReleased, releasedFixtures } from "./fixtureRelease.js";
 import { awardByeWin, awardDueByeWins, clearByeAward } from "./byeAward.js";
 import { appendStaffLog, staffLogPayload } from "./staffLog.js";
@@ -3275,6 +3276,9 @@ async function handleApi(req, res, url) {
     });
   }
   if (method === "GET" && p === "/api/stats") return json(res, 200, { ...stats(db), highlights: publicLeagueHighlights(db) });
+  if (method === "GET" && p === "/api/standings-ticker") {
+    return json(res, 200, standingsTicker(db, { divisionName, compareLeagueOrder }), { "Cache-Control": "public, max-age=30" });
+  }
   if (method === "GET" && p === "/api/podium") return json(res, 200, { ok: true, ...homePodium(db) });
   if (method === "GET" && p === "/api/regionals") {
     const regionals = sortedRegionals(db).map((r) => ({ ...r, leagues: leaguesForRegional(db, r) }));
@@ -3550,7 +3554,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, token, user: publicUser(found, db) }, { "Set-Cookie": sessionCookie(token, { remember: true, req }) });
   }
 
-  if (!user && p.startsWith("/api/") && p !== "/api/players" && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
+  if (!user && p.startsWith("/api/") && p !== "/api/players" && !p.startsWith("/api/auth") && !["/api/content", "/api/stats", "/api/regionals", "/api/announcements", "/api/ticker", "/api/standings-ticker", "/api/staff-profiles", "/api/rules", "/api/about"].some((x) => p === x || p.startsWith("/api/regionals/") || p.startsWith("/api/leagues/") || p.startsWith("/api/player/"))) {
     if (["/api/my-fixtures", "/api/auth/me", "/api/auth/logout", "/api/admin", "/api/fixtures", "/api/division-chats", "/api/main-chat", "/api/account", "/api/dartcounter"].some((x) => p === x || p.startsWith(x))) {
       return json(res, 401, { ok: false, error: "Login required" });
     }
