@@ -44,7 +44,8 @@ console.log("Division 4 review:");
 const review = divisionReview(division4);
 for (const paragraph of review.paragraphs) console.log(`  ${paragraph}`);
 const text = review.paragraphs.join(" ");
-check("title names the division", review.title === "What's happening in Division 4");
+check("title names the division", review.title === "Division 4 desk recap");
+check("the recap opens like a sports desk", text.includes("From the desk, here is the Division 4 recap"));
 check("leader record uses the whole season", text.includes("James Dixon is top after two wins from two"));
 check("latest week is the story", text.includes("In week 2 James put Ben Ward away 5–0"));
 check("best average and 180 are only mentioned when saved", text.includes("best average in the division and a 180"));
@@ -54,7 +55,7 @@ check("scruffy decider stays light", text.includes("Carl Langridge nicked Stuart
 check("a routine win still gets a line", text.includes("Terry Thompson beat Riaan Roux 5–2") && text.includes("made it look routine"));
 check("the chase is close enough to feel", text.includes("Bobby Barnes is 3 points back, close enough to hear the footsteps"));
 check("the week asks people to show up", text.includes("Show up like it matters"));
-check("next public week is the hook", text.includes("Week 3 is the one to come back for"));
+check("next public week is the hook", text.includes("Week 3 is the one to come back for") && text.includes("That's the recap from the desk"));
 check("bottom player gets the leader", text.includes("Carl, fresh off that scrape, gets James") && text.includes("direct shot at the leader"));
 check("whitewash gets an answer", text.includes("Ben Ward gets Bobby Barnes in second") && text.includes("answer the 5–0"));
 check("winless player is named", text.includes("Stuart Barton, still looking for a first win, plays Terry Thompson"));

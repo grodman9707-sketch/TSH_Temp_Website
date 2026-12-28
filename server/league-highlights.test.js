@@ -54,7 +54,8 @@ const sample = leagueHighlights([
 const sampleText = plain(sample);
 console.log("Around the league:");
 console.log(`  ${sampleText}`);
-check("title", sample.title === "Around the league");
+check("title", sample.title === "League desk recap");
+check("the recap opens like a sports desk", sampleText.includes("From the TSH sports desk") && sampleText.includes("Lead story:"));
 check("highest average leads", sampleText.includes("Allan Sargent put Ryan morris away 5–0 in Division 2, the highest average of the week"));
 check("the winner gets the wink", sampleText.includes("Enjoy it, Allan."));
 check("another division can own the finish", sampleText.includes("Division 4 still owns the finish") && sampleText.includes("Bobby Barnes lost a last-leg decider and walked off with a 120 checkout"));
@@ -126,7 +127,7 @@ try {
   const heroAt = appJs.indexOf("WHERE THE");
   const highlightAt = appJs.indexOf("homeHighlights(stats.highlights)");
   const numbersAt = appJs.indexOf("TSH In Numbers");
-  check("Around the league sits between the hero and the numbers", heroAt !== -1 && highlightAt > heroAt && numbersAt > highlightAt && appJs.includes("Around the league"));
+  check("the league desk recap sits between the hero and the numbers", heroAt !== -1 && highlightAt > heroAt && numbersAt > highlightAt && appJs.includes("League desk recap"));
 
   const before = await api(port, "/api/stats");
   check("the numbers still load", before.status === 200 && typeof before.data.total180s === "number");
