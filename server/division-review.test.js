@@ -55,11 +55,14 @@ check("last-leg loss can still own the finish", text.includes("Bobby Barnes stil
 check("a close win still gets a line", text.includes("Carl Langridge edged Stuart Barton 5–4"));
 check("a routine win still gets a line", text.includes("Terry Thompson beat Riaan Roux 5–2"));
 check("the chase is close enough to feel", text.includes("Bobby Barnes is sitting at 1–1, 3 points back"));
-check("the close looks ahead without inventing drama", text.includes("The table might look familiar today") && !text.includes("That's the recap from the desk"));
+check("the close looks ahead without inventing drama", text.includes("Those matches can still rearrange the table") && !text.includes("That's the recap from the desk"));
+check("the division recap is more detailed than a one-line result", text.includes("averaging 37.75") && text.includes("A 40 checkout closed it"));
+check("the division recap does not reuse the league stock close", !text.includes("The table might look familiar today") && !text.includes("That is a clean sheet, and the table noticed"));
 check("next public week is the hook", text.includes("Coming up next: Week 3"));
 check("bottom player gets the leader", text.includes("Carl, fresh off that scrape, gets James") && text.includes("direct shot at the leader"));
 check("whitewash gets an answer", text.includes("Ben Ward gets Bobby Barnes in second") && text.includes("answer the 5–0"));
 check("winless player is named", text.includes("Stuart Barton, still looking for a first win, plays Terry Thompson"));
+check("a single meeting is not turned into a rivalry", !text.toLowerCase().includes("rivalry") && !text.includes("split their"));
 
 const hidden = divisionReview({
   ...division4,
@@ -100,6 +103,49 @@ check("the story follows the latest published week", afterText.includes("This we
 
 const empty = divisionReview({ divisionName: "Division 6", standings: [], fixtures: [] });
 check("a division with no results stays quiet", empty.paragraphs[0].includes("Nothing is on the table yet"));
+
+const holidayDivision = divisionReview({
+  divisionName: "Division 1",
+  now: new Date("2026-12-28T12:00:00.000Z"),
+  standings: [
+    { name: "Danny Robbins", played: 13, won: 13, lost: 0, points: 91, legsFor: 65, diff: 40 },
+    { name: "Tony duggan", played: 13, won: 8, lost: 5, points: 71, legsFor: 50, diff: 10 },
+    { name: "Ryan morris", played: 13, won: 7, lost: 6, points: 64, legsFor: 48, diff: 4 },
+  ],
+  fixtures: [
+    { week: 13, weekStart: "2026-12-14", status: "played", homeName: "Danny Robbins", awayName: "Ryan morris", homeLegs: 5, awayLegs: 4, homeAvg: 63.82, awayAvg: 61.1, homeCheckout: 40 },
+    { week: 13, weekStart: "2026-12-14", status: "played", homeName: "Tony duggan", awayName: "Guy ashton", homeLegs: 5, awayLegs: 2, homeAvg: 62.3, homeCheckout: 73 },
+  ],
+});
+const holidayDivisionText = holidayDivision.paragraphs.join(" ");
+console.log("Holiday division recap:");
+for (const paragraph of holidayDivision.paragraphs) console.log(`  ${paragraph}`);
+check("the holiday division recap looks ahead to the final week", holidayDivisionText.includes("Play resumes after the holiday break for the final week"));
+check("the holiday division recap uses the real resume date", holidayDivisionText.includes("January 4, 2027"));
+check("the holiday division recap still quotes the published week", holidayDivisionText.includes("Danny Robbins edged Ryan morris 5–4") && holidayDivisionText.includes("averaging 63.82"));
+check("the holiday division recap does not pretend next week is already open", !holidayDivisionText.includes("Next week is not on the board yet"));
+check("a last-leg win at the top still carries tension", holidayDivisionText.includes("Danny Robbins had to go to a last leg"));
+
+const rivalryReview = divisionReview({
+  divisionName: "Division 4",
+  now: new Date("2026-12-16T12:00:00.000Z"),
+  standings: [
+    { name: "Nathan Wilson", played: 13, won: 9, lost: 4, points: 75, legsFor: 50, diff: 8 },
+    { name: "Charlie", played: 12, won: 9, lost: 3, points: 72, legsFor: 48, diff: 10 },
+    { name: "jamie hyde", played: 13, won: 9, lost: 4, points: 72, legsFor: 47, diff: 4 },
+  ],
+  fixtures: [
+    { week: 2, status: "played", homeName: "Charlie", awayName: "Nathan Wilson", homeLegs: 5, awayLegs: 4, homeCheckout: 40 },
+    { week: 9, status: "played", homeName: "Nathan Wilson", awayName: "Charlie", homeLegs: 5, awayLegs: 3, homeCheckout: 56 },
+    { week: 13, weekStart: "2026-12-14", status: "played", homeName: "Nathan Wilson", awayName: "Josh Wells", homeLegs: 5, awayLegs: 2, homeAvg: 36.7, homeCheckout: 50 },
+    { week: 13, weekStart: "2026-12-14", status: "played", homeName: "Valerie Smith", awayName: "jamie hyde", homeLegs: 5, awayLegs: 4, homeAvg: 47.78, homeCheckout: 60 },
+  ],
+});
+const rivalryText = rivalryReview.paragraphs.join(" ");
+console.log("Rivalry division recap:");
+for (const paragraph of rivalryReview.paragraphs) console.log(`  ${paragraph}`);
+check("a split head-to-head is named from the published meetings", rivalryText.includes("Nathan Wilson and Charlie have split their 2 published meetings"));
+check("the tight chase before the final week carries tension", rivalryText.includes("Charlie is 3 points behind, and only the final week remains after the break") || rivalryText.includes("3 points back"));
 
 console.log("\nApproved result updates the public division review:");
 
