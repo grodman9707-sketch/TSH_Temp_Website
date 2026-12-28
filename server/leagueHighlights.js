@@ -126,9 +126,10 @@ export function leagueHighlights(divisions) {
   const openers = tablesToOpen(boards, focusWeek);
   const second = openerSentence(openers);
   const pulse = weekPulse(week);
+  const desk = [text("Good evening. From the TSH sports desk, here is the league recap. ")];
   return {
-    title: "Around the league",
-    paragraphs: [paragraph, second, pulse].filter((parts) => parts.length),
+    title: "League desk recap",
+    paragraphs: [desk.concat(paragraph), second, pulse].filter((parts) => parts.length),
   };
 }
 
@@ -136,14 +137,14 @@ function weekPulse(matches) {
   const divisions = new Set(matches.map((match) => match.division.name));
   const washes = matches.filter((match) => match.whitewash).length;
   const deciders = matches.filter((match) => match.decider).length;
-  const bits = [];
+  const bits = ["That's the board across the league."];
   if (divisions.size === 1) bits.push("All of that landed in one division, and the rest of the league still felt it.");
   else bits.push(`${divisions.size === 2 ? "Two" : divisions.size} divisions put a result on the board.`);
   if (washes === 1) bits.push("One whitewash, the kind of scoreline that follows you around.");
   else if (washes > 1) bits.push(`${washes === 2 ? "Two" : washes} whitewashes, the kind of scoreline that follows you around.`);
   if (deciders === 1) bits.push("One match went the distance.");
   else if (deciders > 1) bits.push(`${deciders === 2 ? "Two" : deciders} matches went the distance.`);
-  bits.push("Bring that into the next one. The table is paying attention.");
+  bits.push("Bring that into the next one. The table is paying attention. Back after this.");
   return [text(bits.join(" "))];
 }
 
@@ -164,7 +165,7 @@ function leadSentence(lead, names) {
   const match = lead.match;
   const who = match.winner;
   const verb = match.whitewash ? `put ${match.loser} away ${match.score}` : match.decider ? `edged ${match.loser} ${match.score}` : `beat ${match.loser} ${match.score}`;
-  const bits = [text(`${who} ${verb} in `), link(match.division.name, match.division.href)];
+  const bits = [text(`Lead story: ${who} ${verb} in `), link(match.division.name, match.division.href)];
   if (lead.avg) bits.push(text(", the highest average of the week"));
   bits.push(text("."));
   if (match.whitewash || lead.avg) {
@@ -245,6 +246,6 @@ function openerSentence(openers) {
     parts.push(link(opener.division.name, opener.division.href));
     parts.push(text(`, ${opener.clause}`));
   });
-  parts.push(text(". Open them. That is where this week gets decided."));
+  parts.push(text(". Stay with us. That is where this week gets decided."));
   return parts;
 }

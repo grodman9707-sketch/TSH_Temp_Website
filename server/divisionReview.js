@@ -126,7 +126,7 @@ function placeWord(rank) {
 }
 
 export function divisionReview({ divisionName, standings, fixtures }) {
-  const title = `What's happening in ${clean(divisionName) || "this division"}`;
+  const title = `${clean(divisionName) || "Division"} desk recap`;
   const rows = orderedStandings(standings);
   const names = rows.map((row) => clean(row.name)).filter(Boolean);
   const visible = (fixtures || []).filter((fixture) => !isBye(fixture));
@@ -136,10 +136,10 @@ export function divisionReview({ divisionName, standings, fixtures }) {
 
   if (!played.length) {
     const opening = visible.filter((fixture) => Number(fixture.week) === (publicWeek || 1));
-    const paragraphs = ["Nothing is on the table yet. The loudest kind of quiet. The first published results will write this, so make the first one worth reading."];
+    const paragraphs = ["From the desk: Nothing is on the table yet. The loudest kind of quiet. The first published results will write this recap, so make the first one worth reading on air."];
     if (opening.length) {
       const cards = opening.map((fixture) => `${clean(fixture.homeName)} against ${clean(fixture.awayName)}`);
-      paragraphs.push(`First up: ${nameList(cards)}. Come back when those land. Somebody is about to put a name on this division.`);
+      paragraphs.push(`First up on the card: ${nameList(cards)}. Come back when those land. Somebody is about to put a name on this division.`);
     }
     return { title, paragraphs };
   }
@@ -154,7 +154,7 @@ export function divisionReview({ divisionName, standings, fixtures }) {
   const when = resultsAreCurrent ? "This week" : `In week ${resultsWeek}`;
 
   const paragraphs = [];
-  paragraphs.push(leaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows }));
+  paragraphs.push(`From the desk, here is the ${clean(divisionName) || "division"} recap. ${leaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows })}`);
 
   const featured = new Set();
   for (const match of weekPlayed) {
@@ -164,7 +164,7 @@ export function divisionReview({ divisionName, standings, fixtures }) {
   const middleBits = [];
   if (weekPlayed.length > 1) {
     const word = wordNum(weekPlayed.length);
-    middleBits.push(`${word.charAt(0).toUpperCase()}${word.slice(1)} matches landed, and the table felt every one of them.`);
+    middleBits.push(`${word.charAt(0).toUpperCase()}${word.slice(1)} matches landed, and the table felt every one of them. Here's the rest of the card.`);
   }
   const middle = otherMatchesParagraph(rest);
   if (middle) middleBits.push(middle);
@@ -204,7 +204,7 @@ function leaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows }
   if (leaders.length > 1) return jointLeaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, rows });
   const leader = leaders[0];
   const leaderName = clean(leader.name);
-  let text = `${leaderName} is top after ${recordPhrase(leader)}. The rest of the division is looking up at that.`;
+  let text = `${leaderName} is top after ${recordPhrase(leader)}. The rest of the division is looking up at that from the table.`;
   const match = weekPlayed.find((item) => item.involves(leaderName));
   if (match) {
     text += ` ${singleResultSentence(match, leaderName, when, names, weekPlayed)}`;
@@ -224,7 +224,7 @@ function jointLeaderParagraph({ leaders, weekPlayed, weekWaiting, when, names, r
   const leaderNames = leaders.map((row) => clean(row.name));
   const unbeaten = leaders.every((row) => num(row.won) === num(row.played) && num(row.played) > 0);
   const unbeatenWord = leaders.length === 2 ? "both unbeaten" : "all unbeaten";
-  let text = `${nameList(leaderNames)} are joint top${unbeaten ? `, ${unbeatenWord}` : ""}. Nobody is blinking. The next win takes that lead outright.`;
+  let text = `${nameList(leaderNames)} are joint top${unbeaten ? `, ${unbeatenWord}` : ""}. Nobody is blinking on this desk. The next win takes that lead outright.`;
   const bits = [];
   for (const row of leaders) {
     const match = weekPlayed.find((item) => item.involves(row.name));
@@ -410,8 +410,8 @@ function forwardParagraph({ forward, forwardWeek, resultsAreCurrent, weekPlayed,
     stories.push(`${clean(fixture.homeName)} plays ${clean(fixture.awayName)}.`);
   }
 
-  const intro = resultsAreCurrent ? "Next week is worth coming back for." : `Week ${forwardWeek} is the one to come back for.`;
-  const closer = stories.length === 1 ? "That one moves the table. Be there for it." : `One of those ${stories.length === 2 ? "two" : "three"} moves the table. Show up like it matters, because it does.`;
+  const intro = resultsAreCurrent ? "Coming up next: next week is worth coming back for." : `Coming up next: Week ${forwardWeek} is the one to come back for.`;
+  const closer = stories.length === 1 ? "That one moves the table. Be there for it. That's the recap from the desk." : `One of those ${stories.length === 2 ? "two" : "three"} moves the table. Show up like it matters, because it does. That's the recap from the desk.`;
   return [sentences.join(" "), intro, ...stories, closer].filter(Boolean).join(" ");
 }
 
