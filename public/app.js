@@ -1580,11 +1580,6 @@ function chatMenuPanel() {
       <div class="mt-2">${rows.join("")}</div>
     </div>`;
 }
-function headerMainChatLink() {
-  if (!canOpenMainChat()) return "";
-  const count = Number(state.mainChatUnread || 0);
-  return `<a href="/main-chat" class="header-main-chat btn-ghost" data-main-chat-link="1">MAIN CHAT${count ? ` · ${count > 9 ? "9+" : count}` : ""}</a>`;
-}
 function layout(inner, { arena = false, home = false, chatPage = false } = {}) {
   const links = [
     ["/", "Home"],
@@ -1667,7 +1662,6 @@ function layout(inner, { arena = false, home = false, chatPage = false } = {}) {
           </div>
           <div class="header-auth">
             ${headerChatLink()}
-            ${headerMainChatLink()}
             ${
               state.user
                 ? `<a href="/my-matches" class="header-play btn-ghost">My matches</a><a href="/dashboard" class="inline-flex items-center gap-2 btn-gold py-1 pl-1 pr-3">${avatarImg(state.user, 28)}<span class="header-user-name">${esc((state.user.nickname || state.user.name).split(" ")[0].toUpperCase())}</span></a>${isStaff() ? `<a href="/admin" class="header-play btn-ghost">Admin</a>` : ""}`

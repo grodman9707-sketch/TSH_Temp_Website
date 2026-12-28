@@ -180,7 +180,8 @@ try {
       appJs.includes("MAIN CHAT") &&
       appJs.includes('links.push(["/main-chat", "MAIN CHAT"])') &&
       appJs.includes('sideLinks.push(["/main-chat", "MAIN CHAT"])') &&
-      appJs.includes("function headerMainChatLink") &&
+      !appJs.includes("function headerMainChatLink") &&
+      appJs.includes("function headerChatLink") &&
       appJs.includes("function headerChatUnreadTotal") &&
       appJs.includes('data-act="toggle-chat-menu"') &&
       appJs.includes("function leaguesMainChatTab") &&
