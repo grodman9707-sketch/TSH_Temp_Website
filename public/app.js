@@ -31,6 +31,7 @@ const state = {
   menu: false,
   noticeOpen: false,
   navTree: null,
+  standingsTicker: null,
   data: {},
   error: "",
   notice: "",
@@ -1371,6 +1372,41 @@ async function loadNavTree(force = false) {
     state.navTree = [];
   }
 }
+async function loadStandingsTicker() {
+  try {
+    const d = await api("/api/standings-ticker");
+    state.standingsTicker = Array.isArray(d.divisions) ? d.divisions : [];
+  } catch {
+    state.standingsTicker = [];
+  }
+}
+function leagueStandingsTicker() {
+  const divisions = Array.isArray(state.standingsTicker) ? state.standingsTicker : [];
+  if (!divisions.length) return "";
+  const items = divisions
+    .map((division) => {
+      const href = division.href || "#";
+      if (division.empty || !(division.top || []).length) {
+        return `<a href="${esc(href)}" class="league-ticker-div"><span class="league-ticker-name">${esc(division.name)}</span><span class="league-ticker-empty">No table yet</span></a>`;
+      }
+      const places = (division.top || [])
+        .slice(0, 3)
+        .map((row) => {
+          const label = row.nickname || row.name || "Player";
+          return `<span class="league-ticker-player">${avatarImg({ id: row.playerId, name: row.name, nickname: row.nickname, hasAvatar: row.hasAvatar, avatarUrl: row.avatarUrl || "" }, 22)}<span class="league-ticker-rank">${Number(row.rank) || ""}</span><span>${esc(label)}</span><span class="league-ticker-pts">${Number(row.points) || 0} pts</span></span>`;
+        })
+        .join("");
+      return `<a href="${esc(href)}" class="league-ticker-div"><span class="league-ticker-name">${esc(division.name)}</span>${places}</a>`;
+    })
+    .join("");
+  const loop = `${items}${items}`;
+  return `<div class="league-ticker" role="region" aria-label="League standings ticker">
+      <div class="league-ticker-kicker">STANDINGS</div>
+      <div class="league-ticker-track">
+        <div class="league-ticker-run">${loop}</div>
+      </div>
+    </div>`;
+}
 function isInternalNav(a) {
   if (!a || !a.href || a.hasAttribute("download") || a.hasAttribute("data-external")) return false;
   if (a.target && a.target !== "_self") return false;
@@ -1665,6 +1701,7 @@ function layout(inner, { arena = false, home = false, chatPage = false } = {}) {
           </div>
         </div>
       </nav>
+      ${chatPage ? "" : leagueStandingsTicker()}
       ${officialNoticeBanner()}
       <div class="site-main">${inner}</div>
       ${chatPage ? "" : siteFooter()}
@@ -5790,6 +5827,7 @@ async function render() {
       return;
     }
     await loadNavTree();
+    await loadStandingsTicker();
     await loadLeagueNotice();
     if (route[0] === "dartcounter" && !state.dartcounterSignIn) {
       go("/my-matches");
