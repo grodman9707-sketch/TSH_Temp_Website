@@ -2890,12 +2890,43 @@ input, select, textarea {
   color: #999;
   font-size: 0.75rem;
 }
+.site-footer-soon-copy {
+  margin: 0.55rem 0 0;
+  color: #999;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.site-footer-soon-list {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+}
+.site-footer-soon-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #1c2433;
+  border-radius: 0.4rem;
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.site-footer-soon-item .coming-soon-badge {
+  margin-top: 0;
+}
 @media (min-width: 640px) {
   .home-division-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .site-footer-inner {
     grid-template-columns: 1.2fr 1fr;
+  }
+  .site-footer-soon {
+    grid-column: 1 / -1;
   }
 }
 @media (min-width: 980px) {

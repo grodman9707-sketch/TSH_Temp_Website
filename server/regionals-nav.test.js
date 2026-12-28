@@ -78,13 +78,14 @@ try {
   const appJs = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
   check("sidebar Regionals is a nested dropdown", appJs.includes("navRegionalsBlock") && appJs.includes("class=\"nav-tree\"") && appJs.includes("<details"));
   check("each region has its own divisions dropdown", appJs.includes("class=\"nav-sub\"") && appJs.includes("nav-subsub"));
-  check("regionals page lists International and coming soon regionals", appJs.includes("INTERNATIONAL LEAGUE") && appJs.includes("REGIONAL LEAGUE") && appJs.includes("Coming soon"));
-  check("coming soon nav does not invent Europe divisions", appJs.includes("Coming soon") && appJs.includes("isInternationalSlug"));
+  check("regionals page lists International divisions", appJs.includes("INTERNATIONAL LEAGUE") && appJs.includes("REGIONAL LEAGUE"));
+  check("coming soon regionals live in the footer, not the leagues nav", appJs.includes("footerComingSoonRegionals") && appJs.includes("site-footer-soon") && appJs.includes("Coming soon") && appJs.includes("filter((r) => !r.comingSoon)") && appJs.includes("isInternationalSlug"));
+  check("coming soon nav does not invent Europe divisions", !appJs.includes('nav-soon">Coming soon') && appJs.includes("isInternationalSlug"));
   check("International overview uses UTC", appJs.includes("international") && appJs.includes("UTC"));
 
   const css = await (await fetch(`http://127.0.0.1:${port}/styles.css`)).text();
   check("nested nav has phone-sized tap targets", css.includes(".nav-tree") && css.includes(".nav-subsub") && css.includes("min-height: 2.75rem"));
-  check("coming soon badge is styled", css.includes(".coming-soon-badge") && css.includes(".nav-soon"));
+  check("coming soon badge is styled", css.includes(".coming-soon-badge") && css.includes(".site-footer-soon"));
 } catch (err) {
   failures++;
   console.error("  FAIL - suite error:", err.message);
