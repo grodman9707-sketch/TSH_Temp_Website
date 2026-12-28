@@ -132,17 +132,17 @@ function recordOf(row) {
 }
 
 function divisionHeadline({ divisionName, leaders, weekPlayed, rows }) {
-  const name = clean(divisionName) || "This division";
-  if (!weekPlayed.length) return `${name} is still waiting on a result`;
-  if (leaders.length > 1) return `${name}: nobody has taken first place yet`;
+  const name = (clean(divisionName) || "This division").toUpperCase();
+  if (!weekPlayed.length) return `${name}: STILL WAITING ON A RESULT`;
+  if (leaders.length > 1) return `${name}: FIRST PLACE IS STILL A SHARED PROBLEM`;
   const leader = leaders[0];
   const chaser = rows.find((row) => leader && clean(row.name) !== clean(leader.name) && num(row.played) > 0);
   const gap = leader && chaser ? num(leader.points) - num(chaser.points) : null;
   if (leader && chaser && gap != null && gap > 0 && gap <= 4) {
-    return `${name}: ${clean(leader.name)} is top, and ${clean(chaser.name)} is close`;
+    return `${name}: ${clean(leader.name).toUpperCase()} IS TOP, AND ${clean(chaser.name).toUpperCase()} IS CLOSE`;
   }
-  if (leader) return `${name}: ${clean(leader.name)} is setting the pace`;
-  return `${name} after the latest published results`;
+  if (leader) return `${name}: ${clean(leader.name).toUpperCase()} HAS THE TABLE, FOR NOW`;
+  return `${name}: AFTER THE LATEST PUBLISHED RESULTS`;
 }
 
 export function divisionReview({ divisionName, standings, fixtures }) {
@@ -180,14 +180,9 @@ export function divisionReview({ divisionName, standings, fixtures }) {
     if ([...leaderNames].some((name) => match.involves(name))) featured.add(match);
   }
   const rest = weekPlayed.filter((match) => !featured.has(match));
-  if (weekPlayed.length > 1) {
-    const word = wordNum(weekPlayed.length);
-    paragraphs.push(`${word.charAt(0).toUpperCase()}${word.slice(1)} matches landed.`);
-  }
-  const middle = otherMatchesParagraph(rest);
-  if (middle) paragraphs.push(middle);
+  paragraphs.push(...resultParagraphs(weekPlayed, rest, names, when));
 
-  const ahead = forwardParagraph({
+  paragraphs.push(...closeParagraphs({
     forward,
     forwardWeek,
     resultsAreCurrent,
@@ -198,8 +193,7 @@ export function divisionReview({ divisionName, standings, fixtures }) {
     rows,
     names,
     featuredWaiting: weekWaiting.filter((fixture) => leaderNames.has(clean(fixture.homeName)) || leaderNames.has(clean(fixture.awayName))),
-  });
-  if (ahead) paragraphs.push(ahead);
+  }));
 
   return { title: divisionHeadline({ divisionName, leaders, weekPlayed, rows }), paragraphs };
 }
@@ -212,52 +206,71 @@ function chaseParagraph(rows, leaders) {
   if (!chaser) return "";
   const gap = num(leader.points) - num(chaser.points);
   if (gap <= 0) return "";
-  if (gap === 1) return `${clean(chaser.name)} is ${recordOf(chaser)}, a single point back. One good night flips the table.`;
-  if (gap <= 4) return `${clean(chaser.name)} is ${recordOf(chaser)}, ${gap} points back. That is close enough to matter.`;
-  return `${clean(chaser.name)} is ${recordOf(chaser)}, ${gap} points back. The gap is real, and it is not a cushion.`;
+  if (gap === 1) return `${clean(chaser.name)} is ${recordOf(chaser)}, a single point back. One published result can flip this table.`;
+  if (gap <= 4) return `${clean(chaser.name)} is sitting at ${recordOf(chaser)}, ${gap} points back. That is close enough to make the remaining matches feel more important.`;
+  return `${clean(chaser.name)} is ${recordOf(chaser)}, ${gap} points back. Catching ${clean(leader.name)} is still a real job, not a formality.`;
 }
 
-function leaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names, rows }) {
-  if (leaders.length > 1) return jointLeaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names, rows });
+function leaderParagraphs({ leaders, weekPlayed, weekWaiting, names, rows }) {
+  if (leaders.length > 1) return jointLeaderParagraphs({ leaders, weekWaiting });
   const leader = leaders[0];
   const leaderName = clean(leader.name);
   const lines = [`At ${recordOf(leader)}, ${leaderName} is top after ${recordPhrase(leader)}.`];
-  const match = weekPlayed.find((item) => item.involves(leaderName));
-  if (match) lines.push(singleResultSentence(match, leaderName, when, names, weekPlayed));
-  else {
-    const waiting = weekWaiting.find((fixture) => clean(fixture.homeName) === leaderName || clean(fixture.awayName) === leaderName);
-    if (waiting) {
-      const opponent = clean(waiting.homeName) === leaderName ? clean(waiting.awayName) : clean(waiting.homeName);
-      lines.push(`${spoken(leaderName, names)} against ${opponent} has not landed yet, so the lead is not finished.`);
-    } else if (!weekPlayed.length) lines.push("The lead is waiting on a published result.");
-  }
   const chase = chaseParagraph(rows, leaders);
   if (chase) lines.push(chase);
+  const waiting = weekWaiting.find((fixture) => clean(fixture.homeName) === leaderName || clean(fixture.awayName) === leaderName);
+  if (waiting) {
+    const opponent = clean(waiting.homeName) === leaderName ? clean(waiting.awayName) : clean(waiting.homeName);
+    lines.push(`${spoken(leaderName, names)} against ${opponent} has not landed yet, so the lead is not finished.`);
+  } else if (!weekPlayed.length) lines.push("The lead is waiting on a published result.");
   return lines;
 }
 
-function jointLeaderParagraphs({ leaders, weekPlayed, weekWaiting, when, names }) {
+function jointLeaderParagraphs({ leaders, weekWaiting }) {
   const leaderNames = leaders.map((row) => clean(row.name));
-  const unbeaten = leaders.every((row) => num(row.won) === num(row.played) && num(row.played) > 0);
-  const unbeatenWord = leaders.length === 2 ? "both unbeaten" : "all unbeaten";
-  const lines = [
-    `${nameList(leaderNames)} are joint top${unbeaten ? `, ${unbeatenWord}` : ""}.`,
-    `${leaders.map((row) => `${clean(row.name)} is ${recordOf(row)}`).join(". ")}.`,
-    "Nobody has separated them. The next win takes that lead outright.",
-  ];
-  const bits = [];
-  for (const row of leaders) {
-    const match = weekPlayed.find((item) => item.involves(row.name));
-    if (!match) continue;
-    bits.push(jointResultBit(match, clean(row.name), names, weekPlayed));
-  }
-  if (bits.length) lines.push(`${when} ${bits.join(" ")}`);
+  const lines = leaders.map((row) => `${clean(row.name)} is ${recordOf(row)}.`);
+  lines.push(`${nameList(leaders.map((row) => clean(row.name)))} are joint top.`);
+  lines.push("Nobody has separated them.");
+  lines.push("The next win takes that lead outright.");
   const waiting = weekWaiting.filter((fixture) => leaderNames.includes(clean(fixture.homeName)) || leaderNames.includes(clean(fixture.awayName)));
   if (waiting.length) {
     const fixture = waiting[0];
     lines.push(`${clean(fixture.homeName)} against ${clean(fixture.awayName)} has not landed yet, so the joint lead is not finished.`);
   }
   return lines;
+}
+
+function resultParagraphs(weekPlayed, rest, names, when) {
+  const lines = [];
+  const finish = finishOfWeek(weekPlayed);
+  const featured = weekPlayed.filter((match) => !rest.includes(match) && !(finish && !finish.won && match === finish.match));
+  for (const match of featured) {
+    lines.push(shortResult(match, names, weekPlayed, when));
+  }
+  if (finish && !finish.won) lines.push(shortFinish(finish));
+  else if (finish && rest.includes(finish.match)) lines.push(shortFinish(finish));
+  const leftover = rest.filter((match) => !finish || match !== finish.match);
+  for (const match of leftover.slice(0, 3)) {
+    lines.push(shortResult(match, names, weekPlayed, when));
+  }
+  return lines.filter(Boolean);
+}
+
+function shortResult(match, names, weekPlayed, when) {
+  const who = clean(match.winner);
+  const verb = match.whitewash ? `put ${match.loser} away ${match.score}` : match.decider ? `edged ${match.loser} ${match.score}` : `beat ${match.loser} ${match.score}`;
+  const extras = resultExtras(match, match.winner, weekPlayed);
+  let line = extras ? `${when} ${who} ${verb}, ${extras}.` : `${when} ${who} ${verb}.`;
+  if (match.whitewash) line += " That is a clean sheet.";
+  const checkout = checkoutOf(match.fixture, match.winnerSide);
+  if (checkout > 0 && checkout < 80) line += ` A ${checkout} checkout closed it.`;
+  else if (checkout >= 100) line += ` A ${checkout} checkout finished it.`;
+  return line;
+}
+
+function shortFinish(finish) {
+  if (finish.won) return `${finish.match.winner} beat ${finish.match.loser} ${finish.match.score}, and closed it with a ${finish.checkout} checkout.`;
+  return `${finish.match.winner} beat ${finish.match.loser} ${finish.match.score}. ${clean(finish.name)} still left with a ${finish.checkout} checkout. The points went one way. The finish did not.`;
 }
 
 function jointResultBit(match, name, names, weekPlayed) {
@@ -385,6 +398,14 @@ function finishSentence(finish) {
   return `${finish.match.winner} beat ${finish.match.loser} ${finish.match.score}, and ${loser} still walked off with a ${finish.checkout} checkout, the finish of the week. ${winner} has the points. ${loser} has the dart people will mention.`;
 }
 
+function closeParagraphs(args) {
+  const ahead = forwardParagraph(args);
+  if (ahead) return ahead.split(/(?<=\.)\s+/).filter(Boolean);
+  if (args.leaders.length > 1) return ["The table can still change.", "Somebody has to take first place."];
+  if (args.leaders[0]) return ["The table might look settled today.", "The next published results can still rearrange it."];
+  return [];
+}
+
 function forwardParagraph({ forward, forwardWeek, resultsAreCurrent, weekPlayed, weekWaiting, leaders, leaderNames, rows, names, featuredWaiting }) {
   const sentences = [];
   const otherWaiting = weekWaiting.filter((fixture) => !featuredWaiting.includes(fixture));
@@ -396,7 +417,7 @@ function forwardParagraph({ forward, forwardWeek, resultsAreCurrent, weekPlayed,
   }
 
   if (!forward.length) {
-    if (!sentences.length && resultsAreCurrent) sentences.push("Next week is not on the board yet.");
+    if (!sentences.length && resultsAreCurrent) sentences.push("Next week is not on the board yet. The table can still move when it is.");
     return sentences.join(" ");
   }
 
@@ -434,7 +455,7 @@ function forwardParagraph({ forward, forwardWeek, resultsAreCurrent, weekPlayed,
   }
 
   const intro = resultsAreCurrent ? "Coming up next: next week." : `Coming up next: Week ${forwardWeek}.`;
-  const closer = stories.length === 1 ? "That one moves the table." : `One of those ${stories.length === 2 ? "two" : "three"} moves the table.`;
+  const closer = "The table might look familiar today. Those matches can still rearrange it.";
   return [sentences.join(" "), intro, ...stories, closer].filter(Boolean).join(" ");
 }
 
