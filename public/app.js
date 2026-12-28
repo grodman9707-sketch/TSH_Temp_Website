@@ -1517,15 +1517,10 @@ function navRegionalsBlock() {
   const tree = Array.isArray(state.navTree) ? state.navTree : [];
   const onRegionals = path === "/regionals" || path.startsWith("/regionals/");
   const regions = tree
+    .filter((r) => !r.comingSoon)
     .map((r) => {
       const slug = r.slug;
       const onThis = path === `/regionals/${slug}` || path.startsWith(`/regionals/${slug}/`);
-      if (r.comingSoon) {
-        return `<details class="nav-sub" ${onThis ? "open" : ""}>
-        <summary class="${onThis ? "gold" : "text-white/80"}">${esc(r.name)} <span class="nav-soon">Coming soon</span></summary>
-        <a href="/regionals/${esc(slug)}" class="nav-subsub ${path === `/regionals/${slug}` ? "gold" : "text-white/80 hover:text-primary"}">${esc(r.name)} overview</a>
-      </details>`;
-      }
       const divisions = (r.leagues || [])
         .map((l) => {
           const href = l.href || `/regionals/${slug}/leagues/${l.id}`;
@@ -1803,6 +1798,22 @@ function officialNoticeBanner() {
       <button type="button" class="official-notice-toggle" data-act="toggle-notice">Hide details</button>
     </aside>`;
 }
+function footerComingSoonRegionals() {
+  const soon = (Array.isArray(state.navTree) ? state.navTree : []).filter((r) => r.comingSoon);
+  if (!soon.length) return "";
+  return `<div class="site-footer-soon">
+          <h2>Coming soon</h2>
+          <p class="site-footer-soon-copy">These regional leagues launch when we have enough players.</p>
+          <div class="site-footer-soon-list">
+            ${soon
+              .map(
+                (r) =>
+                  `<a href="/regionals/${esc(r.slug)}" class="site-footer-soon-item"><span>${esc(r.fullTitle || r.name)}</span><span class="coming-soon-badge">Coming soon</span></a>`
+              )
+              .join("")}
+          </div>
+        </div>`;
+}
 function siteFooter() {
   return `<footer class="site-footer">
       <div class="site-footer-inner">
@@ -1822,6 +1833,7 @@ function siteFooter() {
             ${canOpenMainChat() ? `<a href="/main-chat" data-main-chat-link="1">MAIN CHAT</a>` : ""}
           </div>
         </div>
+        ${footerComingSoonRegionals()}
       </div>
       <p class="site-footer-copy">© 2026 The Social Hub Darts League. All rights reserved.</p>
     </footer>`;
@@ -2138,7 +2150,6 @@ async function pageHome() {
   const loop = ticker.length ? [...ticker, ...ticker] : [];
   const faq = content.content.faq || [];
   const international = (regionals.regionals || []).find((r) => r.slug === "international") || (regionals.regionals || [])[0];
-  const comingSoon = (regionals.regionals || []).filter((r) => r.comingSoon);
   const homeNews = announcementsForHome(state.announcements || []);
   const homeNewsSection = homeNews.length
     ? `<section class="home-news px-4 py-12 sm:px-6 sm:py-16">
@@ -2189,11 +2200,6 @@ async function pageHome() {
         <h2 class="page-title mt-2 font-bold">TSH International divisions</h2>
         <p class="mt-2 text-sm text-muted">Open a division to see the table and this week’s fixtures.</p>
         <div class="home-division-grid mt-5">${divisionButtons || `<a href="/regionals" class="btn-gold">View leagues</a>`}</div>
-        ${
-          comingSoon.length
-            ? `<p class="mt-4 text-sm text-muted">${comingSoon.map((r) => esc(r.fullTitle || r.name)).join(" and ")} coming soon.</p>`
-            : ""
-        }
       </div>
     </section>
     <section class="px-4 py-12 sm:px-6 sm:py-20">
@@ -2232,24 +2238,12 @@ async function pageRegionals() {
   return layout(
     `<div class="mx-auto max-w-3xl px-4 py-10">
       <a href="/" class="gold text-sm font-bold">← Home</a>
-      ${panel(`<div class="text-center"><h1 class="page-title font-extrabold tracking-widest">LEAGUES</h1><p class="mt-2 text-sm text-muted">Open a division table. Europe and Americas are coming soon.</p></div>`)}
+      ${panel(`<div class="text-center"><h1 class="page-title font-extrabold tracking-widest">LEAGUES</h1><p class="mt-2 text-sm text-muted">Open a division table.</p></div>`)}
       ${leaguesMainChatTab()}
       <div class="mt-4 space-y-3">
         ${(d.regionals || [])
+          .filter((r) => !r.comingSoon)
           .map((r) => {
-            if (r.comingSoon) {
-              return `<div class="glass rounded-xl p-5">
-              <a href="/regionals/${r.slug}" class="split-row text-left">
-                <div>
-                  <div class="text-[11px] font-bold tracking-widest gold">REGIONAL LEAGUE</div>
-                  <div class="mt-1 text-lg font-bold">${esc(r.name)}</div>
-                  <div class="text-sm text-muted">${esc(r.fullTitle)}</div>
-                  <div class="mt-3 coming-soon-badge">Coming soon</div>
-                </div>
-                ${crest(72, regionalCrest(r.slug))}
-              </a>
-            </div>`;
-            }
             const divisions = (r.leagues || [])
               .map(
                 (l) =>
