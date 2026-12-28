@@ -126,25 +126,46 @@ export function leagueHighlights(divisions) {
   const openers = tablesToOpen(boards, focusWeek);
   const second = openerSentence(openers);
   const pulse = weekPulse(week);
-  const desk = [text("Good evening. From the TSH sports desk, here is the league recap. ")];
   return {
-    title: "League desk recap",
-    paragraphs: [desk.concat(paragraph), second, pulse].filter((parts) => parts.length),
+    title: leagueHeadline(lead, finish, openers),
+    paragraphs: [paragraph, second, pulse].filter((parts) => parts.length),
   };
+}
+
+function leagueHeadline(lead, finish, openers) {
+  if (lead?.match?.whitewash && lead.avg) {
+    return `${lead.match.winner} left ${lead.match.loser} with nothing`;
+  }
+  if (finish && !finish.won && finish.match.decider) {
+    return `${clean(finish.name)} lost the match and kept the finish`;
+  }
+  if (lead?.match?.whitewash) {
+    return `${lead.match.winner} did not leave a spare leg`;
+  }
+  if (openers.length && /joint top/.test(openers[0].clause)) {
+    return `${openers[0].division.name} still has a shared lead`;
+  }
+  if (lead?.match?.decider) {
+    return `${lead.match.winner} took the last leg, and the week`;
+  }
+  if (lead?.match) {
+    return `${lead.match.winner} set the tone for the week`;
+  }
+  return "The latest published results";
 }
 
 function weekPulse(matches) {
   const divisions = new Set(matches.map((match) => match.division.name));
   const washes = matches.filter((match) => match.whitewash).length;
   const deciders = matches.filter((match) => match.decider).length;
-  const bits = ["That's the board across the league."];
-  if (divisions.size === 1) bits.push("All of that landed in one division, and the rest of the league still felt it.");
+  const bits = [];
+  if (divisions.size === 1) bits.push("All of that landed in one division.");
   else bits.push(`${divisions.size === 2 ? "Two" : divisions.size} divisions put a result on the board.`);
-  if (washes === 1) bits.push("One whitewash, the kind of scoreline that follows you around.");
-  else if (washes > 1) bits.push(`${washes === 2 ? "Two" : washes} whitewashes, the kind of scoreline that follows you around.`);
+  if (washes === 1) bits.push("One whitewash. That scoreline does not need a speech.");
+  else if (washes > 1) bits.push(`${washes === 2 ? "Two" : washes} whitewashes. Those scorelines do not need a speech.`);
   if (deciders === 1) bits.push("One match went the distance.");
   else if (deciders > 1) bits.push(`${deciders === 2 ? "Two" : deciders} matches went the distance.`);
-  bits.push("Bring that into the next one. The table is paying attention. Back after this.");
+  bits.push("Next week will have to answer that.");
   return [text(bits.join(" "))];
 }
 
@@ -165,14 +186,17 @@ function leadSentence(lead, names) {
   const match = lead.match;
   const who = match.winner;
   const verb = match.whitewash ? `put ${match.loser} away ${match.score}` : match.decider ? `edged ${match.loser} ${match.score}` : `beat ${match.loser} ${match.score}`;
-  const bits = [text(`Lead story: ${who} ${verb} in `), link(match.division.name, match.division.href)];
-  if (lead.avg) bits.push(text(", the highest average of the week"));
+  const bits = [text(`${who} ${verb} in `), link(match.division.name, match.division.href)];
+  if (lead.avg) bits.push(text(`, averaging ${lead.avg}, the highest of the week`));
   bits.push(text("."));
-  if (match.whitewash || lead.avg) {
-    bits.push(text(` Enjoy it, ${spoken(who, names)}.`));
-    bits.push(text(" The rest of the league just heard that one. Build on it."));
+  if (match.whitewash && lead.avg) {
+    bits.push(text(` A ${lead.avg} average and a clean sheet are not a lucky night. ${spoken(who, names)} threw properly, and the table noticed.`));
+  } else if (match.whitewash) {
+    bits.push(text(` ${spoken(who, names)} did not leave a spare leg. That is a tidy way to take the points.`));
+  } else if (lead.avg) {
+    bits.push(text(` A ${lead.avg} average is the number to beat. The rest of the league can try.`));
   } else if (match.decider) {
-    bits.push(text(" A last-leg win is still a win, and it feels even better when it was close."));
+    bits.push(text(" A last-leg win still counts the same on the table. It just feels more expensive."));
   }
   return bits;
 }
@@ -196,11 +220,11 @@ function finishSentence(finish) {
   if (!finish.won && finish.match.decider) {
     return [
       link(division.name, division.href),
-      text(` still owns the finish: ${who} lost a last-leg decider and walked off with a ${finish.checkout} checkout. The points went the other way. The story stayed with that finish.`),
+      text(` had the finish nobody asked for: ${who} lost a last-leg decider and still walked off with a ${finish.checkout} checkout. The points went the other way. The finish did not.`),
     ];
   }
   const action = finish.won ? `${who} closed a ${finish.match.score} with a ${finish.checkout} checkout` : `${who} walked off with a ${finish.checkout} checkout`;
-  return [link(division.name, division.href), text(` has the finish of the week: ${action}. That is the one people will still be talking about.`)];
+  return [link(division.name, division.href), text(` had the finish of the week: ${action}. That is the dart people will still mention.`)];
 }
 
 function tablesToOpen(divisions, focusWeek) {
@@ -230,7 +254,7 @@ function openReason(division, focusWeek) {
     if (!bestShot || rank > bestShot.rank) bestShot = { challenger, leader, rank };
   }
   if (leaders.length > 1) {
-    return { score: 3, clause: `where ${nameList(leaders.map((row) => clean(row.name)))} are joint top and neither is giving an inch` };
+    return { score: 3, clause: `where ${nameList(leaders.map((row) => clean(row.name)))} are joint top and neither has blinked` };
   }
   if (bestShot && bestShot.rank >= Math.max(division.rows.length - 2, Math.ceil(division.rows.length * 0.6))) {
     return { score: 2, clause: `where ${bestShot.challenger} has a shot at ${bestShot.leader} from down the table` };
@@ -240,12 +264,12 @@ function openReason(division, focusWeek) {
 
 function openerSentence(openers) {
   if (!openers.length) return [];
-  const parts = [text(openers.length === 1 ? "The table to open is " : "The tables to open are ")];
+  const parts = [text(openers.length === 1 ? "Worth opening: " : "Worth opening: ")];
   openers.forEach((opener, index) => {
     if (index === 1 && openers.length === 2) parts.push(text(", and "));
     parts.push(link(opener.division.name, opener.division.href));
     parts.push(text(`, ${opener.clause}`));
   });
-  parts.push(text(". Stay with us. That is where this week gets decided."));
+  parts.push(text(". That is where the next argument starts."));
   return parts;
 }
