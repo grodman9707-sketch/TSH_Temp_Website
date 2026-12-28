@@ -2153,18 +2153,22 @@ function homePodium(payload) {
 function homeHighlights(highlights) {
   if (!highlights?.paragraphs?.length) return "";
   const body = highlights.paragraphs
-    .map(
-      (parts) =>
-        `<p>${parts
-          .map((part) => (part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text)))
-          .join("")}</p>`
-    )
+    .map((parts) => {
+      if (parts.length === 1 && parts[0].heading) {
+        const part = parts[0];
+        const label = part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text);
+        return `<div class="pt-2 text-xs font-bold tracking-widest gold">${label}</div>`;
+      }
+      return `<p>${parts
+        .map((part) => (part.href ? `<a class="gold" href="${esc(part.href)}">${esc(part.text)}</a>` : esc(part.text)))
+        .join("")}</p>`;
+    })
     .join("");
   return `<section class="bg-background px-4 pt-10 sm:px-6">
     <div class="mx-auto max-w-3xl">
       ${panel(
-        `<div class="text-xs font-bold tracking-widest gold">${esc(highlights.title || "League desk recap")}</div>
-        <p class="mt-1 text-xs text-muted">Sports desk read of the latest published results.</p>
+        `<div class="text-xs font-bold tracking-widest gold">${esc(highlights.title || "League column")}</div>
+        <p class="mt-1 text-xs text-muted">A column on the latest published results.</p>
         <div class="mt-3 space-y-3 text-sm leading-relaxed">${body}</div>`
       )}
     </div>
@@ -2416,8 +2420,8 @@ async function pageLeague(slug, id) {
       ${
         d.review?.paragraphs?.length
           ? panel(
-              `<div class="text-xs font-bold tracking-widest gold">${esc(d.review.title || "Division desk recap")}</div>
-              <p class="mt-1 text-xs text-muted">Sports desk read of this division's latest published results.</p>
+              `<div class="text-xs font-bold tracking-widest gold">${esc(d.review.title || "Division column")}</div>
+              <p class="mt-1 text-xs text-muted">A column on this division's latest published results.</p>
               <div class="mt-3 space-y-3 text-sm leading-relaxed">${d.review.paragraphs.map((paragraph) => `<p>${esc(paragraph)}</p>`).join("")}</div>`,
               "mt-4"
             )

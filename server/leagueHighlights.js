@@ -31,6 +31,10 @@ function text(value) {
   return { text: String(value) };
 }
 
+function heading(label, href) {
+  return { text: String(label), href: href || "", heading: true };
+}
+
 function link(label, href) {
   return { text: label, href: href || "" };
 }
@@ -61,8 +65,6 @@ function describe(fixture, division) {
     away,
     winner: homeWon ? home : away,
     loser: homeWon ? away : home,
-    winnerSide: homeWon ? "home" : "away",
-    loserSide: homeWon ? "away" : "home",
     score: `${winnerLegs}–${loserLegs}`,
     decider: winnerLegs - loserLegs === 1,
     whitewash: loserLegs === 0 && winnerLegs >= 4,
@@ -90,8 +92,23 @@ function leadersOf(rows) {
   return rows.filter((row) => num(row.points) === top && num(row.played) > 0);
 }
 
-function sameMatch(a, b) {
-  return a && b && a.fixture === b.fixture;
+function recordOf(row) {
+  const won = num(row.won);
+  const lost = row.lost != null ? num(row.lost) : Math.max(0, num(row.played) - won);
+  return `${won}–${lost}`;
+}
+
+function chaserOf(rows, leaders) {
+  if (!leaders.length || leaders.length > 1) return null;
+  const leader = leaders[0];
+  return rows.find((row) => clean(row.name) !== clean(leader.name) && num(row.played) > 0) || null;
+}
+
+function storyOf(division) {
+  const leaders = leadersOf(division.rows);
+  const chaser = chaserOf(division.rows, leaders);
+  const gap = chaser && leaders[0] ? num(leaders[0].points) - num(chaser.points) : null;
+  return { leaders, chaser, gap, shared: leaders.length > 1, tight: gap != null && gap > 0 && gap <= 4, clear: leaders.length === 1 && (gap == null || gap > 4) };
 }
 
 export function leagueHighlights(divisions) {
@@ -99,6 +116,7 @@ export function leagueHighlights(divisions) {
     .map((division) => ({
       name: clean(division.name),
       href: division.href || "",
+      comingSoon: Boolean(division.comingSoon),
       rows: ordered(division.standings),
       fixtures: (division.fixtures || []).filter((fixture) => !isBye(fixture)),
     }))
@@ -114,138 +132,130 @@ export function leagueHighlights(divisions) {
 
   const focusWeek = played.reduce((max, match) => Math.max(max, match.week), 0);
   const week = played.filter((match) => match.week === focusWeek);
-  const names = week.flatMap((match) => [match.winner, match.loser]);
-  const lead = leadStory(week);
-  const finish = finishStory(week, lead);
-  const paragraph = [];
-  if (lead) paragraph.push(...leadSentence(lead, names));
-  if (finish) {
-    if (paragraph.length) paragraph.push(text(" "));
-    paragraph.push(...finishSentence(finish));
+  const sections = boards
+    .filter((division) => division.fixtures.some(isPlayed) || (!division.comingSoon && division.rows.some((row) => num(row.played) > 0)))
+    .filter((division) => !division.comingSoon || division.fixtures.some(isPlayed));
+
+  const paragraphs = [];
+  paragraphs.push(...introParagraphs(sections, week));
+  for (const division of sections) {
+    paragraphs.push([heading(sectionHeadline(division), division.href)]);
+    paragraphs.push(...sectionBody(division, week.filter((match) => match.division === division || match.division.name === division.name)));
   }
-  const openers = tablesToOpen(boards, focusWeek);
-  const second = openerSentence(openers);
-  const pulse = weekPulse(week);
-  const desk = [text("Good evening. From the TSH sports desk, here is the league recap. ")];
+  paragraphs.push([heading("Around the league")]);
+  paragraphs.push(...closingParagraphs(sections, week));
+
   return {
-    title: "League desk recap",
-    paragraphs: [desk.concat(paragraph), second, pulse].filter((parts) => parts.length),
+    title: leagueHeadline(sections, week),
+    paragraphs: paragraphs.filter((parts) => parts.length),
   };
 }
 
-function weekPulse(matches) {
-  const divisions = new Set(matches.map((match) => match.division.name));
-  const washes = matches.filter((match) => match.whitewash).length;
-  const deciders = matches.filter((match) => match.decider).length;
-  const bits = ["That's the board across the league."];
-  if (divisions.size === 1) bits.push("All of that landed in one division, and the rest of the league still felt it.");
-  else bits.push(`${divisions.size === 2 ? "Two" : divisions.size} divisions put a result on the board.`);
-  if (washes === 1) bits.push("One whitewash, the kind of scoreline that follows you around.");
-  else if (washes > 1) bits.push(`${washes === 2 ? "Two" : washes} whitewashes, the kind of scoreline that follows you around.`);
-  if (deciders === 1) bits.push("One match went the distance.");
-  else if (deciders > 1) bits.push(`${deciders === 2 ? "Two" : deciders} matches went the distance.`);
-  bits.push("Bring that into the next one. The table is paying attention. Back after this.");
-  return [text(bits.join(" "))];
+function leagueHeadline(sections, week) {
+  const beats = [];
+  if (sections.some((division) => storyOf(division).shared)) beats.push("shared leads");
+  if (sections.some((division) => storyOf(division).tight)) beats.push("a tight chase");
+  if (sections.some((division) => storyOf(division).clear)) beats.push("a clear leader");
+  if (week.some((match) => match.whitewash)) beats.push("a clean sheet");
+  if (!beats.length) beats.push("the latest published results");
+  const joined = beats.length === 1 ? beats[0] : `${beats.slice(0, -1).join(", ")}, and ${beats[beats.length - 1]}`;
+  return `TSH League Roundup: ${joined.charAt(0).toUpperCase()}${joined.slice(1)}`;
 }
 
-function leadStory(matches) {
-  let best = null;
-  for (const match of matches) {
-    const avg = match.avg(match.winner);
-    if (!avg) continue;
-    const rank = avg * 1000 + (match.whitewash ? 20 : 0);
-    if (!best || rank > best.rank) best = { match, avg, rank };
+function introParagraphs(sections, week) {
+  const shared = sections.find((division) => storyOf(division).shared);
+  const tight = sections.find((division) => storyOf(division).tight);
+  const lines = [
+    [text("Another week of published results is on the board, and the standings have a few things to say.")],
+  ];
+  if (sections.some((division) => storyOf(division).clear) && tight) {
+    lines.push([text("Some leads look settled. Some do not.")]);
+  } else if (tight && storyOf(tight).chaser && storyOf(tight).leaders[0]) {
+    lines.push([text(`${clean(storyOf(tight).chaser.name)} is close enough to ${clean(storyOf(tight).leaders[0].name)} to keep ${tight.name} interesting.`)]);
   }
-  if (best) return best;
-  const washed = matches.find((match) => match.whitewash);
-  return washed ? { match: washed, avg: 0 } : matches[0] ? { match: matches[0], avg: 0 } : null;
-}
-
-function leadSentence(lead, names) {
-  const match = lead.match;
-  const who = match.winner;
-  const verb = match.whitewash ? `put ${match.loser} away ${match.score}` : match.decider ? `edged ${match.loser} ${match.score}` : `beat ${match.loser} ${match.score}`;
-  const bits = [text(`Lead story: ${who} ${verb} in `), link(match.division.name, match.division.href)];
-  if (lead.avg) bits.push(text(", the highest average of the week"));
-  bits.push(text("."));
-  if (match.whitewash || lead.avg) {
-    bits.push(text(` Enjoy it, ${spoken(who, names)}.`));
-    bits.push(text(" The rest of the league just heard that one. Build on it."));
-  } else if (match.decider) {
-    bits.push(text(" A last-leg win is still a win, and it feels even better when it was close."));
+  if (shared) {
+    const names = storyOf(shared).leaders.map((row) => clean(row.name));
+    lines.push([text(`${nameList(names)} are still sharing first place in `), link(shared.name, shared.href), text(".")]);
+  } else if (week[0]) {
+    lines.push([text(`${week[0].winner} is among the names that moved the table.`)]);
   }
-  return bits;
+  lines.push([text("Let's take a look.")]);
+  return lines;
 }
 
-function finishStory(matches, lead) {
-  let best = null;
-  for (const match of matches) {
-    if (lead && sameMatch(match, lead.match) && lead.avg) continue;
-    for (const name of [match.winner, match.loser]) {
-      const checkout = match.checkout(name);
-      if (checkout < 100) continue;
-      if (!best || checkout > best.checkout) best = { match, name, checkout, won: name === match.winner };
+function sectionHeadline(division) {
+  const story = storyOf(division);
+  const label = division.name.toUpperCase();
+  if (story.shared) return `${label}: NOBODY HAS TAKEN FIRST PLACE YET`;
+  if (story.tight && story.leaders[0] && story.chaser) {
+    return `${label}: ${clean(story.leaders[0].name).toUpperCase()} IS TOP, AND ${clean(story.chaser.name).toUpperCase()} IS CLOSE`;
+  }
+  if (story.leaders[0]) return `${label}: ${clean(story.leaders[0].name).toUpperCase()} IS SETTING THE PACE`;
+  return `${label}: THE FIRST RESULTS ARE IN`;
+}
+
+function sectionBody(division, weekMatches) {
+  const story = storyOf(division);
+  const lines = [];
+  if (story.shared) {
+    const bits = story.leaders.map((row) => `${clean(row.name)} is ${recordOf(row)}`);
+    lines.push([text(`${bits.join(". ")}.`)]);
+    lines.push([text("Nobody has separated them. The next win takes the lead outright.")]);
+  } else if (story.leaders[0]) {
+    const leader = story.leaders[0];
+    lines.push([text(`At ${recordOf(leader)}, ${clean(leader.name)} is top of the table.`)]);
+    if (story.chaser && story.gap != null) {
+      if (story.tight) {
+        lines.push([text(`${clean(story.chaser.name)} is ${recordOf(story.chaser)}, ${story.gap === 1 ? "a single point" : `${story.gap} points`} back. That is close enough to matter.`)]);
+      } else {
+        lines.push([text(`${clean(story.chaser.name)} is ${recordOf(story.chaser)}, ${story.gap} points back. The gap is real, and it is not a cushion.`)]);
+      }
     }
   }
-  return best;
+  for (const match of weekMatches) {
+    const verb = match.whitewash ? `put ${match.loser} away ${match.score}` : match.decider ? `edged ${match.loser} ${match.score}` : `beat ${match.loser} ${match.score}`;
+    const avg = match.avg(match.winner);
+    const checkout = Math.max(match.checkout(match.winner), match.checkout(match.loser));
+    let line = `${match.winner} ${verb}`;
+    if (avg) line += `, averaging ${avg}`;
+    line += ".";
+    if (match.whitewash) line += " That is a clean sheet, and the table noticed.";
+    if (checkout >= 100) {
+      const who = match.checkout(match.loser) >= 100 && match.checkout(match.loser) >= match.checkout(match.winner) ? match.loser : match.winner;
+      line += ` ${who} still left with a ${checkout} checkout.`;
+    }
+    lines.push([text(line)]);
+  }
+  if (!weekMatches.length) lines.push([text("No new published result landed here this week. The table is waiting.")]);
+  return lines;
 }
 
-function finishSentence(finish) {
-  const division = finish.match.division;
-  const who = clean(finish.name);
-  if (!finish.won && finish.match.decider) {
-    return [
-      link(division.name, division.href),
-      text(` still owns the finish: ${who} lost a last-leg decider and walked off with a ${finish.checkout} checkout. The points went the other way. The story stayed with that finish.`),
-    ];
+function closingParagraphs(sections, week) {
+  const lines = [];
+  const best = bestRecords(sections);
+  if (best.length === 1) lines.push([text(`${clean(best[0].row.name)} owns the best record on these tables, at ${recordOf(best[0].row)} in ${best[0].division.name}.`)]);
+  else if (best.length > 1) lines.push([text(`${nameList(best.map((item) => clean(item.row.name)))} share the best record on these tables, at ${recordOf(best[0].row)}.`)]);
+  const shared = sections.filter((division) => storyOf(division).shared);
+  if (shared.length === 1) lines.push([text(`${shared[0].name} still has a shared lead.`)]);
+  else if (shared.length > 1) lines.push([text(`${nameList(shared.map((division) => division.name))} still have shared leads.`)]);
+  const tight = sections.find((division) => storyOf(division).tight);
+  if (tight && storyOf(tight).chaser) {
+    lines.push([text(`${clean(storyOf(tight).chaser.name)} remains within striking distance in ${tight.name}.`)]);
   }
-  const action = finish.won ? `${who} closed a ${finish.match.score} with a ${finish.checkout} checkout` : `${who} walked off with a ${finish.checkout} checkout`;
-  return [link(division.name, division.href), text(` has the finish of the week: ${action}. That is the one people will still be talking about.`)];
+  if (week.some((match) => match.whitewash)) lines.push([text("A whitewash is already on the board. That scoreline does not need a speech.")]);
+  lines.push([text("The standings might look familiar today. Next week can still rearrange them.")]);
+  return lines;
 }
 
-function tablesToOpen(divisions, focusWeek) {
-  const picked = [];
-  for (const division of divisions) {
-    const reason = openReason(division, focusWeek);
-    if (reason) picked.push({ division, ...reason });
+function bestRecords(sections) {
+  const played = [];
+  for (const division of sections) {
+    for (const row of division.rows) {
+      if (num(row.played) > 0) played.push({ row, division });
+    }
   }
-  picked.sort((a, b) => b.score - a.score || a.division.name.localeCompare(b.division.name));
-  return picked.slice(0, 2);
-}
-
-function openReason(division, focusWeek) {
-  const leaders = leadersOf(division.rows);
-  const leaderNames = new Set(leaders.map((row) => clean(row.name)));
-  const next = division.fixtures.filter((fixture) => Number(fixture.week) === focusWeek + 1 && fixture.status !== "played");
-  let bestShot = null;
-  for (const fixture of next) {
-    const home = clean(fixture.homeName);
-    const away = clean(fixture.awayName);
-    const homeLeads = leaderNames.has(home);
-    const awayLeads = leaderNames.has(away);
-    if (homeLeads === awayLeads) continue;
-    const challenger = homeLeads ? away : home;
-    const leader = homeLeads ? home : away;
-    const rank = division.rows.findIndex((row) => clean(row.name) === challenger) + 1;
-    if (!bestShot || rank > bestShot.rank) bestShot = { challenger, leader, rank };
-  }
-  if (leaders.length > 1) {
-    return { score: 3, clause: `where ${nameList(leaders.map((row) => clean(row.name)))} are joint top and neither is giving an inch` };
-  }
-  if (bestShot && bestShot.rank >= Math.max(division.rows.length - 2, Math.ceil(division.rows.length * 0.6))) {
-    return { score: 2, clause: `where ${bestShot.challenger} has a shot at ${bestShot.leader} from down the table` };
-  }
-  return null;
-}
-
-function openerSentence(openers) {
-  if (!openers.length) return [];
-  const parts = [text(openers.length === 1 ? "The table to open is " : "The tables to open are ")];
-  openers.forEach((opener, index) => {
-    if (index === 1 && openers.length === 2) parts.push(text(", and "));
-    parts.push(link(opener.division.name, opener.division.href));
-    parts.push(text(`, ${opener.clause}`));
-  });
-  parts.push(text(". Stay with us. That is where this week gets decided."));
-  return parts;
+  if (!played.length) return [];
+  played.sort((a, b) => num(b.row.won) - num(a.row.won) || num(b.row.points) - num(a.row.points) || clean(a.row.name).localeCompare(clean(b.row.name)));
+  const top = played[0];
+  return played.filter((item) => num(item.row.won) === num(top.row.won) && num(item.row.points) === num(top.row.points));
 }

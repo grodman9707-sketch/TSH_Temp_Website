@@ -54,15 +54,16 @@ const sample = leagueHighlights([
 const sampleText = plain(sample);
 console.log("Around the league:");
 console.log(`  ${sampleText}`);
-check("title", sample.title === "League desk recap");
-check("the recap opens like a sports desk", sampleText.includes("From the TSH sports desk") && sampleText.includes("Lead story:"));
-check("highest average leads", sampleText.includes("Allan Sargent put Ryan morris away 5–0 in Division 2, the highest average of the week"));
-check("the winner gets the wink", sampleText.includes("Enjoy it, Allan."));
-check("another division can own the finish", sampleText.includes("Division 4 still owns the finish") && sampleText.includes("Bobby Barnes lost a last-leg decider and walked off with a 120 checkout"));
-check("joint leaders and a shot at the top are the tables to open", sampleText.includes("Division 2, where Allan Sargent and Danny Robbins are joint top") && sampleText.includes("Division 4, where Carl Langridge has a shot at James Dixon"));
-check("division names link through", sample.paragraphs[0].some((part) => part.text === "Division 2" && part.href.endsWith("/leagues/10")));
-check("the lead asks the winner to build on it", sampleText.includes("Enjoy it, Allan.") && sampleText.includes("Build on it"));
-check("the week pulse keeps the league moving", sampleText.includes("Two divisions put a result on the board") && sampleText.includes("The table is paying attention"));
+check("title is a roundup headline from the week's stories", sample.title === "TSH League Roundup: Shared leads, a tight chase, and a clean sheet");
+check("the recap reads like a column, not a sports desk", !sampleText.includes("sports desk") && !sampleText.includes("Lead story:") && sampleText.includes("Let's take a look."));
+check("the roundup has a division section and a closing beat", sampleText.includes("DIVISION 2: NOBODY HAS TAKEN FIRST PLACE YET") && sampleText.includes("DIVISION 4: JAMES DIXON IS TOP, AND BOBBY BARNES IS CLOSE") && sampleText.includes("Around the league"));
+check("published scores stay in the division section", sampleText.includes("Allan Sargent put Ryan morris away 5–0, averaging 67.7"));
+check("another division can own the finish", sampleText.includes("Bobby Barnes still left with a 120 checkout"));
+check("joint leaders and a close chase are named from the table", sampleText.includes("Allan Sargent is 2–0. Danny Robbins is 2–0.") && sampleText.includes("Bobby Barnes is 1–1, 3 points back"));
+check("division names link through", sample.paragraphs.some((parts) => parts.some((part) => part.heading && part.text.includes("DIVISION 2") && part.href.endsWith("/leagues/10"))));
+check("the lead stays on the published scoring", sampleText.includes("averaging 67.7") && !sampleText.includes("Build on it"));
+check("the closing beat stays on the real table", sampleText.includes("share the best record on these tables") && sampleText.includes("Next week can still rearrange them"));
+check("a coming-soon division with no results stays out", !leagueHighlights([{ name: "Europe 1", href: "/e/1", comingSoon: true, standings: [], fixtures: [] }, { name: "Division 2", href: "/d/2", standings: [{ name: "Pat", played: 1, won: 1, points: 7 }], fixtures: [{ week: 1, status: "played", homeName: "Pat", awayName: "Quinn", homeLegs: 5, awayLegs: 2 }] }]).paragraphs.some((parts) => parts.some((part) => String(part.text).includes("Europe 1"))));
 
 const hidden = leagueHighlights([
   {
@@ -127,7 +128,7 @@ try {
   const heroAt = appJs.indexOf("WHERE THE");
   const highlightAt = appJs.indexOf("homeHighlights(stats.highlights)");
   const numbersAt = appJs.indexOf("TSH In Numbers");
-  check("the league desk recap sits between the hero and the numbers", heroAt !== -1 && highlightAt > heroAt && numbersAt > highlightAt && appJs.includes("League desk recap"));
+  check("the league column sits between the hero and the numbers", heroAt !== -1 && highlightAt > heroAt && numbersAt > highlightAt && appJs.includes("League column") && !appJs.includes("League desk recap"));
 
   const before = await api(port, "/api/stats");
   check("the numbers still load", before.status === 200 && typeof before.data.total180s === "number");
