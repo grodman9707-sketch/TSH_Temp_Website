@@ -94,7 +94,8 @@ try {
       appJs.includes("MAIN CHAT") &&
       appJs.includes('form: "MAINCHAT"') &&
       appJs.includes('links.push(["/main-chat", "MAIN CHAT"])') &&
-      appJs.includes("headerMainChatLink") &&
+      !appJs.includes("headerMainChatLink") &&
+      appJs.includes("function headerChatLink") &&
       appJs.includes("function mainChatPanel") &&
       appJs.includes("function pageMainChat") &&
       appJs.includes("data-main-chat-page") &&

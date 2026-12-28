@@ -505,11 +505,6 @@ video, canvas, svg {
 .header-chat-wrap {
   position: relative;
 }
-.header-main-chat {
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-}
 .chat-menu {
   position: absolute;
   right: 0;
