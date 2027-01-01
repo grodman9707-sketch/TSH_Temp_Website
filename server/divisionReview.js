@@ -227,6 +227,7 @@ function chaseParagraph(rows, leaders, calendar) {
 }
 
 function leaderParagraphs({ leaders, weekPlayed, weekWaiting, names, rows, calendar }) {
+  if (!leaders.length) return [];
   if (leaders.length > 1) return jointLeaderParagraphs({ leaders, weekWaiting });
   const leader = leaders[0];
   const leaderName = clean(leader.name);

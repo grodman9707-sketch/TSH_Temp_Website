@@ -104,6 +104,19 @@ check("the story follows the latest published week", afterText.includes("This we
 const empty = divisionReview({ divisionName: "Division 6", standings: [], fixtures: [] });
 check("a division with no results stays quiet", empty.paragraphs[0].includes("Nothing is on the table yet"));
 
+const noCurrentRows = divisionReview({
+  divisionName: "Division X",
+  standings: [],
+  fixtures: [{ week: 1, status: "played", homeName: "Former Home", awayName: "Former Away", homeLegs: 5, awayLegs: 3 }],
+});
+const noCurrentRowsText = noCurrentRows.paragraphs.join(" ");
+check(
+  "a published result without current standings rows still renders",
+  noCurrentRows.title === "DIVISION X: AFTER THE LATEST PUBLISHED RESULTS" &&
+    noCurrentRowsText.includes("This week Former Home beat Former Away 5–3") &&
+    !noCurrentRowsText.includes("undefined")
+);
+
 const holidayDivision = divisionReview({
   divisionName: "Division 1",
   now: new Date("2026-12-28T12:00:00.000Z"),
